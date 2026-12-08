@@ -8,6 +8,7 @@ import {
   parseMoney, formatMoney, centsToInput, valLabel, valPayload, catPayload, helpFor,
   exportData, cleanImport, planMerge, planRecords, keepRecords,
   ENTERTAINMENT, isEntertainment, SERVICES, subLabel, subPayload, demoRecords,
+  backupReminder, DAY, BACKUP_LATER_DAYS,
 } from './model.js';
 import { LocalBook } from './local.js';
 import { wrapKey, unwrapKey, validPin } from './lock.js';
@@ -1252,6 +1253,22 @@ async function changeSharingPassword() {
 /* ------------------------------------------------------------------ send my budget (export) */
 const lastShared = () => Number(store.get('fb.shared')) || 0;
 const markShared = () => store.set('fb.shared', String(Date.now()));
+/** A budget file left this phone (saved, shared or copied): it is also a backup. */
+const markSaved = () => {
+  store.set('fb.saved', String(Date.now()));
+  store.del('fb.backupLater');
+  renderBackup();
+};
+let demoMode = false; // the address with ?demo: made-up numbers, nothing saved
+
+function downloadText(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 let exportText = ''; // the locked file that is ready to send
 
 async function exportFlow() {
@@ -1283,6 +1300,7 @@ async function saveExportFile() {
     try {
       await writeDocument(fileName(), exportText);
       markShared();
+      markSaved();
       toast(`Saved in ${DOCUMENTS_PLACE}. Attach it to an email.`);
     } catch (e) {
       console.error(e);
@@ -1290,13 +1308,9 @@ async function saveExportFile() {
     }
     return;
   }
-  const url = URL.createObjectURL(new Blob([exportText], { type: 'text/plain' }));
-  const a = h('a', { href: url, download: fileName() });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadText(fileName(), exportText);
   markShared();
+  markSaved();
   toast('Saved to Downloads. Attach it to an email.');
 }
 
@@ -1310,6 +1324,7 @@ async function shareExportFile() {
       });
       if (sent) {
         markShared();
+        markSaved();
         toast('Budget file handed off');
       }
     } catch (e) {
@@ -1332,6 +1347,7 @@ async function shareExportFile() {
         text: `Here is my latest budget file. Open ${APP_NAME}, tap the menu, then "Bring in a budget file from family".`,
       });
       markShared();
+      markSaved();
       toast('Budget file handed off');
       return;
     } catch (e) {
@@ -1345,6 +1361,7 @@ async function copyExportText() {
   try {
     await navigator.clipboard.writeText(exportText);
     markShared();
+    markSaved();
     toast('Copied. Paste it into an email.');
   } catch {
     toast('Could not copy. Use "Save the file" instead.');
@@ -1360,8 +1377,13 @@ const BACKUP_PASSWORD_TEXT =
 let backupTimer = 0;
 const backupName = () => `ammon-budget-backup-${vault.bookId.slice(0, 6)}.txt`; // each budget keeps its own backup file
 
+let reminderTimer = 0;
 function touchBackup() {
-  if (!isNative()) return;
+  if (!isNative()) {
+    clearTimeout(reminderTimer); // web version: see whether the backup reminder should show
+    reminderTimer = setTimeout(() => renderBackup(), 600);
+    return;
+  }
   clearTimeout(backupTimer);
   backupTimer = setTimeout(() => saveBackup().catch((e) => console.error(e)), 4000);
 }
@@ -1396,12 +1418,73 @@ async function saveBackup({ ask = false } = {}) {
   return saved;
 }
 
+/* Web version: no automatic copy is possible, so remind people to save a budget file, and make it one tap. */
+const WEB_BACKUP_PASSWORD_TEXT =
+  'The backup file is locked with a password. It is the same password family uses to open budget files you send. Write it down somewhere safe: without it the backup cannot be opened.';
+
+async function saveWebBackup() {
+  if (isNative() || !book || demoMode) return false;
+  await chain; // make sure the last edit is in
+  let pw = await book.getNote('sharepw');
+  if (!validPassword(pw)) {
+    pw = await askPassword({ title: 'Choose a backup password', text: WEB_BACKUP_PASSWORD_TEXT });
+    if (!pw || !book) return false;
+    await book.setNote('sharepw', pw);
+  }
+  busy('Locking your backup file…');
+  let text;
+  try {
+    text = await sealFile(pw, exportData(budget));
+  } catch (e) {
+    console.error(e);
+    toast('Could not make the backup file. Please try again.');
+    return false;
+  } finally {
+    busy('');
+  }
+  downloadText(fileName(), text);
+  markSaved();
+  toast('Backup saved to Downloads');
+  return true;
+}
+
+function renderWebBackup() {
+  const note = $('#backup-note');
+  $('#m-backup').hidden = demoMode;
+  $('#m-backup').textContent = 'Save a backup file now';
+  const kind = demoMode
+    ? null
+    : backupReminder({
+        hasNumbers: budget.hasNumbers(),
+        lastChange: budget.lastChange(),
+        saved: Number(store.get('fb.saved')) || 0,
+        later: Number(store.get('fb.backupLater')) || 0,
+      });
+  note.hidden = !kind;
+  if (!kind) return;
+  const saved = Number(store.get('fb.saved')) || 0;
+  const days = Math.max(1, Math.floor((Date.now() - saved) / DAY));
+  $('#backup-text').textContent =
+    kind === 'never'
+      ? 'No backup yet. This budget is kept only in this browser, and clearing Chrome\'s data would erase it. Save a backup file, then email it to yourself to keep it safe.'
+      : `Last backup file: ${days} days ago, and the budget has changed since. Save a new one to keep it safe.`;
+  $('#backup-go').textContent = 'Save a backup file';
+  $('#backup-go').hidden = false;
+  $('#backup-later').hidden = false;
+  note.className = 'notice backup warn';
+}
+
 async function renderBackup() {
   const note = $('#backup-note');
   const menuBtn = $('#m-backup');
-  if (!isNative() || !book) {
+  $('#backup-later').hidden = true;
+  if (!book) {
     note.hidden = true;
     menuBtn.hidden = true;
+    return;
+  }
+  if (!isNative()) {
+    renderWebBackup();
     return;
   }
   menuBtn.hidden = false;
@@ -1697,10 +1780,21 @@ function wire() {
   fromMenu('#m-lock', toggleLock);
   fromMenu('#m-sharepw', changeSharingPassword);
   fromMenu('#m-backup', async () => {
+    if (!isNative()) {
+      await saveWebBackup();
+      return;
+    }
     if (await saveBackup({ ask: true })) toast(`Backup copy saved in ${DOCUMENTS_PLACE}`);
   });
-  $('#backup-go').addEventListener('click', () => saveBackup({ ask: true }));
-  $('#welcome-backup').hidden = !isNative();
+  $('#backup-go').addEventListener('click', () => (isNative() ? saveBackup({ ask: true }) : saveWebBackup()));
+  $('#backup-later').addEventListener('click', () => {
+    store.set('fb.backupLater', String(Date.now() + BACKUP_LATER_DAYS * DAY));
+    renderBackup();
+  });
+  $('#welcome-backup').hidden = false;
+  if (!isNative()) {
+    $('#welcome-backup').textContent = 'Had a budget here before? If you saved a backup file (it is usually in Downloads, or in your email), tap "Open a budget file" and choose it.';
+  }
   $('#m-currency').addEventListener('change', (e) => {
     currency = e.target.value;
     store.set('fb.currency', currency);
@@ -1873,6 +1967,7 @@ async function boot() {
   // tab's memory. Switched on before anything is saved, so the phone's own budget is never read or touched.
   const demo = !isNative() && new URLSearchParams(location.search).has('demo');
   if (demo) {
+    demoMode = true;
     useMemoryOnly();
     document.documentElement.classList.add('demo');
   }

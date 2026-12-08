@@ -270,6 +270,21 @@ export class Budget {
     return false;
   }
 
+  /** When anything in the budget last changed (ms), here or in a budget file brought in. 0 for an empty budget. */
+  lastChange() {
+    let t = 0;
+    for (const c of this.cats.values()) t = Math.max(t, c.u);
+    for (const u of this.valU.values()) t = Math.max(t, u);
+    for (const k of this.keeps.values()) t = Math.max(t, k.u);
+    for (const s of this.subs.values()) t = Math.max(t, s.u);
+    return t;
+  }
+  /** True once any amount has been typed in (an empty new budget has nothing worth backing up yet). */
+  hasNumbers() {
+    for (const v of this.vals.values()) if (v !== null) return true;
+    return this.subs.size > 0;
+  }
+
   /** One service as it stands in this month: the latest record for it in this month or before. Null: never added by then. */
   serviceAt(cat, svc, month) {
     const months = this.subMonths.get(`${cat}|${svc}`);
@@ -544,6 +559,21 @@ export function planMerge(budget, data, lastShared = 0) {
   }
   subs.sort((a, b) => (a.m < b.m ? 1 : a.m > b.m ? -1 : 0) || a.service.localeCompare(b.service));
   return { cats, vals, keeps, subs, quiet, quietKeeps, quietSubs, kept, total: cats.length + vals.length + keeps.length + subs.length };
+}
+
+/* ------------------------------------------------------------------ backup reminder (web version) */
+// In a browser the budget lives in the browser's storage for the site, which "clear site data" erases. So the web
+// version reminds people to save a budget file (it is also the backup): right away if none was ever saved, and once
+// the last one is more than a week old and the budget has changed since. "Later" puts it off for three days.
+export const DAY = 24 * 60 * 60 * 1000;
+export const BACKUP_DAYS = 7;
+export const BACKUP_LATER_DAYS = 3;
+
+/** 'never' (no backup file saved yet), 'stale' (an old one, with changes since) or null (nothing to say). */
+export function backupReminder({ hasNumbers, lastChange, saved = 0, later = 0, now = Date.now() }) {
+  if (!hasNumbers || !lastChange || now < later) return null;
+  if (!saved) return 'never';
+  return lastChange > saved && now - saved > BACKUP_DAYS * DAY ? 'stale' : null;
 }
 
 /* ------------------------------------------------------------------ demo mode */
