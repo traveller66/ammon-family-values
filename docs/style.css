@@ -441,3 +441,13 @@ dialog::backdrop { background: rgba(30, 15, 5, 0.55); }
 .svc-amt { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 0 0 0.75rem; }
 .svc-amt .svc-name { grid-column: 1 / -1; }
 .svc-per { color: var(--muted); font-size: 0.85rem; font-weight: 700; }
+
+/* Demo mode: a bar across the top, above the month bar */
+.demo-bar {
+  position: sticky; top: 0; z-index: 11; height: 3rem; display: flex; align-items: center; justify-content: space-between;
+  gap: 0.6rem; padding: 0 1rem; background: var(--accent); color: var(--accent-ink); font-size: 0.9rem;
+}
+.demo-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-bar .chip { flex: none; padding: 0.35rem 0.9rem; background: var(--accent-ink); color: var(--accent); }
+html.demo .topbar { top: 3rem; }
+.demo-offer { display: grid; gap: 0.7rem; margin-top: 2rem; padding-top: 1.3rem; border-top: 1px solid var(--line-strong); }

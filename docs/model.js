@@ -546,6 +546,54 @@ export function planMerge(budget, data, lastShared = 0) {
   return { cats, vals, keeps, subs, quiet, quietKeeps, quietSubs, kept, total: cats.length + vals.length + keeps.length + subs.length };
 }
 
+/* ------------------------------------------------------------------ demo mode */
+// A made-up budget for people reviewing the app: the last three months, with believable numbers.
+// p / a: one number = set in the first month with Repeat monthly on; a list = [two months ago, last month, this month].
+const DEMO = {
+  'Paycheck 1': { k: 'i', p: 385000, a: [385000, 385000, 192500] },
+  'Paycheck 2': { k: 'i', p: [240000, 240000, 240000], a: [240000, 240000, 120000] },
+  'Other income': { k: 'i', p: [15000, 15000, 15000], a: [18000, 9000, null] },
+  'Rent or mortgage': { k: 'e', p: 145000, a: 145000 },
+  Electricity: { k: 'e', p: [14000, 14000, 14000], a: [15212, 12862, null] },
+  'Water and gas': { k: 'e', p: [8500, 8500, 8500], a: [9120, 7980, null] },
+  'Phone and internet': { k: 'e', p: 16000, a: [16000, 16000, 16000] },
+  Groceries: { k: 'e', p: [75000, 75000, 75000], a: [79344, 71210, 41238] },
+  'Car payment': { k: 'e', p: 38900, a: 38900 },
+  'Gas and car care': { k: 'e', p: [22000, 22000, 22000], a: [24510, 19875, 9640] },
+  Insurance: { k: 'e', p: 21000, a: 21000 },
+  'Dining out': { k: 'e', p: [15000, 15000, 15000], a: [16820, 12245, 18275] },
+  Entertainment: {
+    k: 'e', p: [4000, 4000, 4000], a: [3150, 5400, 1800],
+    services: [['netflix', 'Netflix', 1799], ['disney-plus', 'Disney+', 1199], ['spotify', 'Spotify', 1199]],
+  },
+  Savings: { k: 'e', p: [40000, 40000, 40000], a: [40000, 40000, null] },
+  Other: { k: 'e', p: [10000, 10000, 10000], a: [6420, 11380, 3500] },
+};
+
+/** The records of the demo budget, ending in `month`. Items get ids from newId(); the rest are found by label. */
+export function demoRecords(month, newId, u = Date.now()) {
+  const months = [shiftMonth(month, -2), shiftMonth(month, -1), month];
+  const out = [];
+  const order = { i: 0, e: 0 };
+  for (const [name, d] of Object.entries(DEMO)) {
+    const id = newId();
+    out.push({ id, payload: catPayload(name, d.k, order[d.k]++, false, u) });
+    for (const f of ['p', 'a']) {
+      const v = d[f];
+      if (Array.isArray(v)) {
+        v.forEach((cents, i) => {
+          if (cents !== null) out.push({ label: valLabel(id, months[i], f), payload: valPayload(id, months[i], f, cents, u) });
+        });
+      } else if (v != null) {
+        out.push({ label: valLabel(id, months[0], f), payload: valPayload(id, months[0], f, v, u) });
+        out.push({ label: keepLabel(id, months[0], f), payload: keepPayload(id, months[0], f, true, u) });
+      }
+    }
+    for (const [key, n, cents] of d.services ?? []) out.push({ label: subLabel(id, key, months[0]), payload: subPayload(id, key, n, months[0], cents, u) });
+  }
+  return out;
+}
+
 /** Every record that bringing in a budget file writes: items by their own id, amounts and Keep switches by label. */
 export function planRecords(plan) {
   const out = [];

@@ -2,12 +2,12 @@
 // Stand-alone: this app has no server and makes no network requests of its own. The budget lives on this phone;
 // to share it, the person sends a locked budget file (by email, for example) and family brings it in.
 import { newFamilyKey, deriveVault, recordId, randomRecordId } from './vault.js';
-import { store, initStore, onStoreProblem } from './store.js';
+import { store, initStore, onStoreProblem, useMemoryOnly } from './store.js';
 import {
   APP_NAME, DEFAULT_CATEGORIES, Budget, monthKey, shiftMonth, monthLabel,
   parseMoney, formatMoney, centsToInput, valLabel, valPayload, catPayload, helpFor,
   exportData, cleanImport, planMerge, planRecords, keepRecords,
-  ENTERTAINMENT, isEntertainment, SERVICES, subLabel, subPayload,
+  ENTERTAINMENT, isEntertainment, SERVICES, subLabel, subPayload, demoRecords,
 } from './model.js';
 import { LocalBook } from './local.js';
 import { wrapKey, unwrapKey, validPin } from './lock.js';
@@ -1830,6 +1830,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 function showInstallPage() {
   show('install');
+  $('#btn-demo').addEventListener('click', () => location.assign('./?demo'));
   const btn = $('#btn-install');
   const note = $('#install-note');
   btn.hidden = !installPrompt;
@@ -1848,17 +1849,44 @@ function showInstallPage() {
   });
 }
 
+/** Demo mode: a made-up budget (the last three months), in memory only. A reload starts it fresh. */
+async function startDemo() {
+  store.set('fb.ent', 'done');
+  await enter(newFamilyKey(), false);
+  const entries = [];
+  for (const r of demoRecords(monthKey(), randomRecordId)) {
+    const rid = r.id ?? (await recordId(vault, r.label));
+    budget.apply(rid, r.payload);
+    entries.push([rid, r.payload]);
+  }
+  await book.putMany(entries);
+  render();
+}
+
 async function boot() {
   applySize();
   if (!window.isSecureContext || !globalThis.crypto?.subtle) {
     show('insecure');
     return;
   }
+  // Demo mode (the address with ?demo, or "Try the demo" on the install page): made-up numbers, kept only in this
+  // tab's memory. Switched on before anything is saved, so the phone's own budget is never read or touched.
+  const demo = !isNative() && new URLSearchParams(location.search).has('demo');
+  if (demo) {
+    useMemoryOnly();
+    document.documentElement.classList.add('demo');
+  }
   onStoreProblem((msg) => toast(msg));
   await initStore(); // in the installed Android app this reads the budget file from the phone
   applySize();
   if (!isNative() && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   for (const el of document.querySelectorAll('.app-version')) el.textContent = versionLabel();
+  if (demo) {
+    wire();
+    $('#demo-bar').hidden = false;
+    $('#demo-exit').addEventListener('click', () => location.assign('./'));
+    return startDemo();
+  }
   if (inBrowserTab()) {
     showInstallPage(); // nothing else is started: no budget is read or shown in a browser tab
     return;

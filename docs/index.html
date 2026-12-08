@@ -16,6 +16,12 @@
 <body>
   <noscript><p class="notice error">Ammon Family Values needs JavaScript turned on.</p></noscript>
 
+  <!-- Demo mode (?demo): made-up numbers, kept only in this tab -->
+  <div id="demo-bar" class="demo-bar" role="status" hidden>
+    <span><b>Demo</b> · made-up numbers</span>
+    <button id="demo-exit" class="chip" type="button">Exit demo</button>
+  </div>
+
   <!-- Shown if the page is not served over HTTPS (encryption needs a secure connection) -->
   <main id="insecure" class="screen center" hidden>
     <h1>Secure connection needed</h1>
@@ -29,6 +35,10 @@
     <p class="lead">This page only installs the app. The budget opens from the app on your home screen, not here.</p>
     <button id="btn-install" class="btn btn-primary btn-xl" type="button" hidden>Install the app</button>
     <p id="install-note" class="hint">In Chrome, tap the ⋮ menu, then "Install app" or "Add to Home screen". Already installed? Close this page and open Ammon Family Values from your home screen.</p>
+    <div class="demo-offer">
+      <p class="hint">Reviewing the app? Try it with made-up numbers. The demo runs in this browser tab only, and nothing is saved.</p>
+      <button id="btn-demo" class="btn btn-secondary btn-xl" type="button">Try the demo</button>
+    </div>
   </main>
 
   <!-- Welcome / first run -->
