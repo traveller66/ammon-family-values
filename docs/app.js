@@ -7,6 +7,7 @@ import {
   APP_NAME, DEFAULT_CATEGORIES, Budget, monthKey, shiftMonth, monthLabel,
   parseMoney, formatMoney, centsToInput, valLabel, valPayload, catPayload, helpFor,
   exportData, cleanImport, planMerge, planRecords, keepRecords,
+  ENTERTAINMENT, isEntertainment, SERVICES, subLabel, subPayload,
 } from './model.js';
 import { LocalBook } from './local.js';
 import { wrapKey, unwrapKey, validPin } from './lock.js';
@@ -131,6 +132,34 @@ function setKeep(catId, m, field, on) {
     await book.putMany(entries);
   });
 }
+/** Budgets made before "+ Add entertainment" have an item called "Fun": it becomes "Entertainment", once on each phone. */
+function renameFunOnce() {
+  if (store.get('fb.ent') === 'done') return;
+  const items = budget.categories('e');
+  if (!items.length) return; // nothing here yet (a budget file may be on its way): look again next time
+  store.set('fb.ent', 'done');
+  if (items.some((c) => isEntertainment(c.name))) return;
+  const fun = items.find((c) => c.name.trim().toLowerCase() === 'fun');
+  if (fun) putRecord(fun.id, catPayload(ENTERTAINMENT, 'e', fun.order));
+}
+
+/** Services on Entertainment: each amount counts from month m on, until it is changed or removed (cents null). */
+function setServices(catId, m, list) {
+  return enqueue(async () => {
+    if (!book || !vault) return;
+    const entries = [];
+    for (const x of list) {
+      const rid = await recordId(vault, subLabel(catId, x.key, m));
+      const payload = subPayload(catId, x.key, x.name, m, x.cents);
+      budget.apply(rid, payload);
+      entries.push([rid, payload]);
+    }
+    scheduleRender();
+    await book.putMany(entries);
+  });
+}
+const setService = (catId, key, name, m, cents) => setServices(catId, m, [{ key, name, cents }]);
+
 async function seedDefaults() {
   for (const kind of ['i', 'e']) {
     let order = 0;
@@ -146,6 +175,7 @@ async function enter(key, creator) {
   budget.reset();
   book = new LocalBook({ vault, onRecord: (rid, payload) => budget.apply(rid, payload), onChange: touchBackup });
   await book.start();
+  renameFunOnce();
   show('budget');
   render();
   renderBackup();
@@ -204,6 +234,7 @@ function render() {
   reconcile('i');
   reconcile('e');
   if (addCtx && $('#dlg-add').open) refreshAdd(); // keep an open "add" box in step with the numbers
+  refreshBreakdown();
 }
 
 function reconcile(kind) {
@@ -251,14 +282,18 @@ function makeRow(id, kind) {
     row[`${field}LastAmt`] = h('small');
     row[`${field}Last`] = h('button', { class: 'use-last', type: 'button', onclick: () => useLastMonth(id, field, caps[field]) }, h('span', { text: "Use last month's" }), row[`${field}LastAmt`]);
     row[`${field}From`] = h('span', { class: 'carried', hidden: true });
-    return h(
-      'div',
-      { class: 'field' },
-      h('label', { class: 'field-main' }, h('span', { class: 'field-cap', text: caps[field] }), h('span', { class: 'money' }, cur, input)),
-      h('label', { class: 'keep' }, keep, h('span', { text: 'Repeat monthly' })),
-      row[`${field}From`],
-      row[`${field}Last`],
+    row[`${field}Main`] = h('label', { class: 'field-main' }, h('span', { class: 'field-cap', text: caps[field] }), h('span', { class: 'money' }, cur, input));
+    row[`${field}Ctl`] = h('div', { class: 'field-ctl' }, h('label', { class: 'keep' }, keep, h('span', { text: 'Repeat monthly' })), row[`${field}From`], row[`${field}Last`]);
+    // On Entertainment the box shows the whole amount (services + Other); tapping it opens the breakdown.
+    row[`${field}TotCur`] = h('span', { class: 'cur', 'aria-hidden': 'true' });
+    row[`${field}TotAmt`] = h('span', { class: 'amt total-amt' });
+    row[`${field}Total`] = h(
+      'button',
+      { class: 'field-total', type: 'button', hidden: true, onclick: () => openBreakdown(id) },
+      h('span', { class: 'field-cap', text: caps[field] }),
+      h('span', { class: 'money' }, row[`${field}TotCur`], row[`${field}TotAmt`]),
     );
+    return h('div', { class: 'field' }, row[`${field}Main`], row[`${field}Total`], row[`${field}Ctl`]);
   };
   row.el = h(
     'article',
@@ -266,6 +301,8 @@ function makeRow(id, kind) {
     h('div', { class: 'item-head' }, row.name, row.info, row.status),
     row.help,
     h('div', { class: 'pair' }, mk('p'), mk('a')),
+    (row.entHint = h('p', { class: 'ent-hint', hidden: true, text: 'Tap an amount to see what makes it up.' })),
+    (row.addEnt = h('button', { class: 'ent-add', type: 'button', hidden: true, text: '+ Add entertainment', onclick: () => openEntPicker(id) })),
     (row.quick = h('button', { class: 'quick', type: 'button', text: kind === 'i' ? '+ Add money received' : '+ Add spending', onclick: () => openAdd(id, kind) })),
     kind === 'e' ? (row.bar = h('div', { class: 'bar' }, h('i'))) : null,
   );
@@ -335,8 +372,25 @@ function updateRow(row, cat) {
       if (row[`${f}LastAmt`].textContent !== text) row[`${f}LastAmt`].textContent = text;
     }
   }
-  const pn = p ?? 0;
-  const an = a ?? 0;
+  const pt = budget.amount(cat.id, month, 'p');
+  const at = budget.amount(cat.id, month, 'a');
+  const ent = row.kind === 'e' && (isEntertainment(cat.name) || budget.hasServices(cat.id));
+  row.el.classList.toggle('ent', ent);
+  row.addEnt.hidden = !ent;
+  row.entHint.hidden = !ent;
+  for (const [f, t] of [['p', pt], ['a', at]]) {
+    row[`${f}Main`].hidden = ent;
+    row[`${f}Ctl`].hidden = ent;
+    row[`${f}Total`].hidden = !ent;
+    if (!ent) continue;
+    row[`${f}TotCur`].textContent = sym;
+    const text = t === null ? '0' : centsToInput(t);
+    if (row[`${f}TotAmt`].textContent !== text) row[`${f}TotAmt`].textContent = text;
+    row[`${f}TotAmt`].classList.toggle('empty', t === null);
+    row[`${f}Total`].setAttribute('aria-label', `${cat.name}, ${fieldName('e', f).toLowerCase()}: ${fmt(t ?? 0)}. See what makes it up`);
+  }
+  const pn = pt ?? 0;
+  const an = at ?? 0;
   if (row.kind === 'e') {
     const planned = pn > 0;
     const over = planned && an > pn; // "over" only means something once there is a plan to be over
@@ -438,6 +492,212 @@ function copyPlanned() {
     }
   }
   toast(n ? `Copied ${n} planned amount${n === 1 ? '' : 's'} from ${monthLabel(prev)}` : `Nothing to copy from ${monthLabel(prev)}`);
+}
+
+/* ------------------------------------------------------------------ Entertainment: services and the breakdown */
+let entCtx = null; // the breakdown that is open: { id, sig, refs }
+function openBreakdown(id) {
+  if (!budget.cats.get(id)) return;
+  document.activeElement?.blur?.();
+  entCtx = { id };
+  buildBreakdown();
+  $('#dlg-ent').showModal();
+}
+
+function buildBreakdown() {
+  const c = budget.cats.get(entCtx.id);
+  if (!c) return;
+  const m = month;
+  const sym = currencySymbol();
+  const money = (input) => h('span', { class: 'money sm' }, h('span', { class: 'cur', 'aria-hidden': 'true', text: sym }), input);
+  $('#ent-title').textContent = c.name;
+  $('#ent-month').textContent = monthLabel(m);
+  const list = budget.services(c.id, m);
+  entCtx.sig = `${m}|${list.map((x) => x.s).join(',')}`;
+  const refs = { svc: new Map(), other: {} };
+  $('#ent-list').replaceChildren(
+    ...list.map((x) => {
+      const input = h('input', { class: 'amt sm', type: 'text', inputMode: 'decimal', autocomplete: 'off', enterKeyHint: 'done', 'aria-label': `${x.n}, monthly amount` });
+      input.value = centsToInput(x.v);
+      wireService(c.id, x.s, x.n, input);
+      refs.svc.set(x.s, input);
+      return h(
+        'li',
+        { class: 'ent-svc' },
+        h('span', { class: 'ent-name', text: x.n }),
+        money(input),
+        h('button', { class: 'link ent-remove', type: 'button', text: 'Remove', 'aria-label': `Remove ${x.n}`, onclick: () => removeService(c.id, x.s, x.n) }),
+      );
+    }),
+  );
+  $('#ent-none').hidden = list.length > 0;
+  // Other: what is not a listed service, for Planned and for Spent, each with its own Repeat monthly
+  const other = (f) => {
+    const cap = fieldName('e', f);
+    const input = h('input', { class: 'amt sm', type: 'text', inputMode: 'decimal', autocomplete: 'off', enterKeyHint: 'done', placeholder: '0', 'aria-label': `Other, ${cap.toLowerCase()}` });
+    input.value = centsToInput(budget.get(c.id, m, f));
+    wireAmount(c.id, f, input);
+    const keep = h('input', { type: 'checkbox', 'aria-label': `Other, ${cap.toLowerCase()}: repeat monthly`, onchange: (e) => keepChanged(c.id, f, cap, e.target.checked) });
+    keep.checked = budget.kept(c.id, m, f);
+    refs.other[f] = { input, keep };
+    return h(
+      'div',
+      { class: 'field' },
+      h('label', { class: 'field-main' }, h('span', { class: 'field-cap', text: `Other ${cap.toLowerCase()}` }), money(input)),
+      h('label', { class: 'keep' }, keep, h('span', { text: 'Repeat monthly' })),
+    );
+  };
+  $('#ent-other').replaceChildren(other('p'), other('a'));
+  entCtx.refs = refs;
+  fillBreakdownSums();
+}
+
+function fillBreakdownSums() {
+  const { id } = entCtx;
+  const st = budget.serviceTotal(id, month);
+  for (const f of ['p', 'a']) {
+    $(`#ent-svc-${f}`).textContent = fmt(st);
+    $(`#ent-oth-${f}`).textContent = fmt(budget.get(id, month, f) ?? 0);
+    $(`#ent-tot-${f}`).textContent = fmt(budget.amount(id, month, f) ?? 0);
+  }
+}
+
+/** Keeps an open breakdown in step with the budget, without touching a box someone is typing in. */
+function refreshBreakdown() {
+  if (!entCtx || !$('#dlg-ent').open) return;
+  const c = budget.cats.get(entCtx.id);
+  if (!c || c.deleted) {
+    $('#dlg-ent').close();
+    return;
+  }
+  const list = budget.services(c.id, month);
+  if (`${month}|${list.map((x) => x.s).join(',')}` !== entCtx.sig) {
+    buildBreakdown();
+    return;
+  }
+  for (const x of list) {
+    const input = entCtx.refs.svc.get(x.s);
+    if (input && document.activeElement !== input && input.value !== centsToInput(x.v)) input.value = centsToInput(x.v);
+  }
+  for (const f of ['p', 'a']) {
+    const r = entCtx.refs.other[f];
+    const v = centsToInput(budget.get(c.id, month, f));
+    if (document.activeElement !== r.input && r.input.value !== v) r.input.value = v;
+    r.keep.checked = budget.kept(c.id, month, f);
+  }
+  fillBreakdownSums();
+}
+
+/** A service's amount box in the breakdown: a new amount counts from this month on. Emptying it does not remove it. */
+function wireService(catId, svc, name, input) {
+  let timer = 0;
+  const box = () => input.closest('.money');
+  const commit = (m) => {
+    const r = parseMoney(input.value);
+    if (!r.ok || (r.cents !== null && r.cents < 0)) {
+      box()?.classList.add('invalid');
+      return false;
+    }
+    box()?.classList.remove('invalid');
+    if (r.cents === null) return false; // "Remove" removes; an empty box goes back to the amount
+    if (budget.serviceAt(catId, svc, m)?.v !== r.cents) setService(catId, svc, name, m, r.cents);
+    return true;
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const m = month;
+    timer = setTimeout(() => commit(m), 700);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur();
+  });
+  input.addEventListener('focus', () => input.select());
+  input.addEventListener('blur', () => {
+    clearTimeout(timer);
+    const m = month;
+    const r = parseMoney(input.value);
+    input.value = commit(m) ? centsToInput(r.cents) : centsToInput(budget.serviceAt(catId, svc, m)?.v ?? null);
+    box()?.classList.remove('invalid');
+  });
+}
+
+function removeService(catId, svc, name) {
+  const m = month;
+  setService(catId, svc, name, m, null);
+  toast(`${name} removed from ${shortMonth(m)} on`);
+}
+
+/* "+ Add entertainment": a checklist of common services, and Other for one that is not listed */
+let pickCtx = null;
+function openEntPicker(id) {
+  if (!budget.cats.get(id)) return;
+  document.activeElement?.blur?.();
+  pickCtx = { id, month, rows: [] };
+  const have = new Map(budget.services(id, month).map((x) => [x.s, x]));
+  const sym = currencySymbol();
+  const row = (key, name, other = false) => {
+    const added = have.get(key);
+    const amt = h('input', { class: 'amt sm', type: 'text', inputMode: 'decimal', autocomplete: 'off', enterKeyHint: 'done', placeholder: '0.00', 'aria-label': `${other ? 'Other' : name}, monthly amount` });
+    const nameIn = other ? h('input', { class: 'input svc-name', type: 'text', maxLength: 40, autocomplete: 'off', placeholder: 'What is it called?', 'aria-label': 'Other: what is it called?' }) : null;
+    const box = h('div', { class: 'svc-amt', hidden: true }, nameIn, h('span', { class: 'money sm' }, h('span', { class: 'cur', 'aria-hidden': 'true', text: sym }), amt), h('span', { class: 'svc-per', text: 'a month' }));
+    const check = h('input', {
+      type: 'checkbox',
+      disabled: !!added,
+      checked: !!added,
+      onchange: (e) => {
+        box.hidden = !e.target.checked;
+        if (e.target.checked) (nameIn || amt).focus();
+      },
+    });
+    const el = h(
+      'div',
+      { class: added ? 'svc have' : 'svc' },
+      h('label', { class: 'svc-pick' }, check, h('span', { class: 'svc-label', text: other ? 'Other' : name }), added ? h('small', { text: `Added · ${fmt(added.v)}` }) : null),
+      box,
+    );
+    pickCtx.rows.push({ key, name, other, check, amt, nameIn });
+    return el;
+  };
+  const parts = [];
+  for (const [group, list] of SERVICES) {
+    parts.push(h('h3', { class: 'svc-group', text: group }));
+    for (const [key, name] of list) parts.push(row(key, name));
+  }
+  parts.push(h('h3', { class: 'svc-group', text: 'Not on the list' }), row('', '', true));
+  $('#enta-list').replaceChildren(...parts);
+  $('#enta-error').hidden = true;
+  $('#enta-go').disabled = false;
+  $('#dlg-ent-add').showModal();
+}
+
+async function submitEntPicker(e) {
+  e.preventDefault();
+  const ctx = pickCtx;
+  if (!ctx) return;
+  const err = $('#enta-error');
+  const fail = (msg, el) => {
+    err.textContent = msg;
+    err.hidden = false;
+    el?.focus();
+  };
+  const picked = [];
+  for (const r of ctx.rows) {
+    if (!r.check.checked || r.check.disabled) continue;
+    let name = r.name;
+    if (r.other) {
+      name = r.nameIn.value.trim().slice(0, 40);
+      if (!name) return fail('Type what the other one is called.', r.nameIn);
+    }
+    const v = parseMoney(r.amt.value);
+    if (!v.ok || v.cents === null || v.cents <= 0) return fail(`Type the monthly amount for ${name}, like 15.49`, r.amt);
+    picked.push({ key: r.other ? `my-${randomRecordId().slice(0, 12)}` : r.key, name, cents: v.cents });
+  }
+  if (!picked.length) return fail('Check one or more, then type the monthly amount.');
+  $('#enta-go').disabled = true;
+  await setServices(ctx.id, ctx.month, picked);
+  $('#dlg-ent-add').close();
+  pickCtx = null;
+  toast(picked.length === 1 ? `Added ${picked[0].name}: ${fmt(picked[0].cents)} a month` : `Added ${picked.length} services`);
 }
 
 /* ------------------------------------------------------------------ guided setup (one value at a time) */
@@ -688,7 +948,7 @@ let addCtx = null; // { id, kind, month, sign, busy }
 
 function refreshAdd() {
   const c = budget.cats.get(addCtx.id);
-  const cur = budget.get(addCtx.id, addCtx.month, 'a') ?? 0;
+  const cur = budget.amount(addCtx.id, addCtx.month, 'a') ?? 0;
   $('#add-cur').textContent = fmt(cur);
   const r = parseMoney($('#add-amt').value);
   $('#add-preview').textContent = c && r.ok && r.cents > 0 ? `New total: ${fmt(cur + addCtx.sign * r.cents)}` : '';
@@ -728,14 +988,15 @@ async function submitAdd() {
   const r = parseMoney($('#add-amt').value);
   if (!r.ok || r.cents === null || r.cents <= 0) return fail('Type an amount above zero, like 12.50');
   const cur = budget.get(ctx.id, ctx.month, 'a') ?? 0; // read now, in case the total changed while this box was open
+  const whole = budget.amount(ctx.id, ctx.month, 'a') ?? 0; // on Entertainment: services + Other (adds go to Other)
   const next = cur + ctx.sign * r.cents;
-  if (next < 0) return fail(`That is more than the ${fmt(cur)} recorded so far.`);
+  if (next < 0) return fail(whole !== cur ? `That is more than the ${fmt(cur)} under Other.` : `That is more than the ${fmt(cur)} recorded so far.`);
   if (next > 99_999_999_999) return fail('That number is too big.');
   ctx.busy = true;
   $('#add-go').disabled = true;
   await setValue(ctx.id, ctx.month, 'a', next);
   $('#dlg-add').close();
-  toast(`${ctx.sign > 0 ? 'Added' : 'Subtracted'} ${fmt(r.cents)}. ${c.name} is now ${fmt(next)}.`);
+  toast(`${ctx.sign > 0 ? 'Added' : 'Subtracted'} ${fmt(r.cents)}. ${c.name} is now ${fmt(whole + ctx.sign * r.cents)}.`);
 }
 
 /* ------------------------------------------------------------------ app lock (PIN) */
@@ -1259,6 +1520,17 @@ function showPreview(plan) {
       ),
     );
   }
+  for (const x of plan.subs ?? []) {
+    lines.push(
+      h(
+        'li',
+        {},
+        h('b', { text: `${x.name} · ${x.service}` }),
+        h('span', { class: 'muted', text: `From ${monthLabel(x.m)}` }),
+        h('span', { class: 'delta', text: x.to === null ? 'Removed' : x.from === null ? `Added: ${fmt(x.to)} a month` : `${fmt(x.from)} → ${fmt(x.to)} a month` }),
+      ),
+    );
+  }
   for (const v of plan.vals) {
     lines.push(
       h(
@@ -1294,6 +1566,7 @@ function applyPlan(plan) {
     }
     await book.putMany(entries);
     markShared();
+    renameFunOnce();
     scheduleRender();
   });
 }
@@ -1401,6 +1674,14 @@ function wire() {
     menu.showModal();
   });
   $('#m-close').addEventListener('click', () => menu.close());
+  // Entertainment: breakdown and "+ Add entertainment"
+  $('#ent-close').addEventListener('click', () => $('#dlg-ent').close());
+  $('#dlg-ent').addEventListener('close', () => {
+    entCtx = null;
+  });
+  $('#ent-add').addEventListener('click', () => entCtx && openEntPicker(entCtx.id));
+  $('#enta-form').addEventListener('submit', submitEntPicker);
+  $('#enta-cancel').addEventListener('click', () => $('#dlg-ent-add').close());
   fromMenu('#m-export', exportFlow);
   fromMenu('#m-import', importFlow);
   fromMenu('#m-setup', () => openWizard(false));

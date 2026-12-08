@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { newFamilyKey, deriveVault, recordId, randomRecordId } from '../docs/vault.js';
-import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth } from '../docs/model.js';
+import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth, subLabel, subPayload, SERVICES, SERVICE_KEY, isEntertainment } from '../docs/model.js';
 import { LocalBook } from '../docs/local.js';
 import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests } from '../docs/store.js';
 import { isNative, writeDocument, shareTextFile, versionLabel } from '../docs/native.js';
@@ -59,6 +59,12 @@ async function phone(st = createMemoryStore(), key = newFamilyKey()) {
     for (const r of planRecords(plan)) { const rid = r.id ?? (await recordId(vault, r.label)); budget.apply(rid, r.payload); entries.push([rid, r.payload]); }
     await book.putMany(entries);
     return plan;
+  };
+  p.service = async (cat, svc, name, m, cents, u) => {
+    const rid = await recordId(vault, subLabel(cat, svc, m));
+    const payload = subPayload(cat, svc, name, m, cents, u);
+    budget.apply(rid, payload);
+    await book.put(rid, payload);
   };
   p.keep = async (cat, field, on, m = MONTH, u) => {
     const entries = [];
@@ -138,7 +144,7 @@ await step('a budget file is locked: unreadable without the password, opens with
   const data = await openFile('  Purple River  Toast ', file); // capitals and stray spaces are forgiven
   assert.equal(data.cats[0].n, 'Groceries');
   const names = Object.keys(data).sort().join();
-  assert.equal(names, 'at,cats,keeps,v,vals'); // labels, numbers and Keep switches only: nothing about the person or the phone
+  assert.equal(names, 'at,cats,keeps,subs,v,vals'); // labels, numbers, Repeat switches and services only: nothing about the person or the phone
 });
 await step('a file that was altered, cut short, or is something else is refused', async () => {
   const text = await sealFile('purple river toast', { v: 1, at: 1, cats: [], vals: [] }, FAST);
@@ -645,6 +651,94 @@ await step('Repeat monthly switches travel in budget files, newest wins, and fil
   const bad = { ...exportData(a.budget), keeps: [{ c: rent, m: '2026-13', f: 'p', on: 1 }, { c: rent, m: '2026-01', f: 'x', on: 1 }, { c: rent, m: '2026-01', f: 'p', on: 2 }, null] };
   assert.deepEqual(cleanImport(bad).keeps, []);
   assert.throws(() => cleanImport({ ...exportData(a.budget), keeps: 'yes' }));
+});
+
+await step('services on Entertainment: added once, counted in Planned and Spent every month until removed, plus Other', async () => {
+  const a = await phone();
+  const ent = await a.addCat('Entertainment', 'e');
+  const b = a.budget;
+  await a.service(ent, 'netflix', 'Netflix', '2026-01', 1549);
+  await a.service(ent, 'spotify', 'Spotify', '2026-01', 1199);
+  assert.deepEqual(b.services(ent, '2026-03').map((x) => [x.n, x.v]), [['Netflix', 1549], ['Spotify', 1199]]);
+  assert.equal(b.amount(ent, '2026-03', 'p'), 2748);
+  assert.equal(b.amount(ent, '2026-03', 'a'), 2748);
+  assert.equal(b.amount(ent, '2025-12', 'p'), null); // not before it was added
+  assert.equal(b.get(ent, '2026-03', 'p'), null); // "Other" is a number of its own
+  await a.set(ent, 'p', 2000, undefined, '2026-03');
+  await a.set(ent, 'a', 1250, undefined, '2026-03');
+  assert.equal(b.amount(ent, '2026-03', 'p'), 4748);
+  assert.equal(b.amount(ent, '2026-03', 'a'), 3998);
+  assert.equal(b.totals('2026-03').expenseP, 4748);
+  assert.equal(b.totals('2026-03').expenseA, 3998);
+  // a price change from April on, and Spotify removed from June on
+  await a.service(ent, 'netflix', 'Netflix', '2026-04', 1799);
+  await a.service(ent, 'spotify', 'Spotify', '2026-06', null);
+  assert.equal(b.serviceTotal(ent, '2026-03'), 2748);
+  assert.equal(b.serviceTotal(ent, '2026-05'), 1799 + 1199);
+  assert.deepEqual(b.services(ent, '2026-07').map((x) => x.n), ['Netflix']);
+  // Repeat monthly on Other still works beside the services
+  await a.keep(ent, 'p', true, '2026-03');
+  assert.equal(b.amount(ent, '2026-07', 'p'), 2000 + 1799);
+  assert.equal(b.amount(ent, '2026-07', 'a'), 1799);
+  // after a restart
+  const again = await phone(a.st, a.key);
+  assert.equal(again.budget.amount(ent, '2026-07', 'p'), 3799);
+  assert.equal(again.budget.serviceTotal(ent, '2026-05'), 2998);
+  // records that are not right are refused
+  assert.equal(b.apply('x', subPayload(ent, 'Bad Key', 'X', '2026-01', 1)), false);
+  assert.equal(b.apply('x', subPayload(ent, 'ok', '  ', '2026-01', 1)), false);
+  assert.equal(b.apply('x', subPayload(ent, 'ok', 'X', '2026-01', -5)), false);
+});
+await step('new budgets have Entertainment instead of Fun; the service list has the common ones, each once', () => {
+  assert.ok(DEFAULT_CATEGORIES.e.includes('Entertainment') && !DEFAULT_CATEGORIES.e.includes('Fun'));
+  assert.equal(isEntertainment(' entertainment '), true);
+  assert.equal(isEntertainment('Fun'), false);
+  assert.match(helpFor('Entertainment', 'e', 'p').what, /Add entertainment/);
+  assert.match(helpFor('Phone and internet', 'e', 'p').what, /Entertainment/);
+  const all = SERVICES.flatMap(([, list]) => list);
+  assert.equal(new Set(all.map(([k]) => k)).size, all.length);
+  assert.equal(new Set(all.map(([, n]) => n)).size, all.length);
+  for (const [k, n] of all) {
+    assert.match(k, SERVICE_KEY);
+    assert.ok(n.length <= 40 && !k.startsWith('my-')); // "my-..." keys are for the ones typed in under Other
+  }
+  for (const name of ['Netflix', 'Prime Video (Amazon)', 'Hulu', 'Disney+', 'HBO Max', 'Peacock', 'Paramount+', 'Apple TV', 'YouTube Premium', 'ESPN', 'Spotify']) {
+    assert.ok(all.some(([, n]) => n === name), name);
+  }
+});
+await step('services travel in budget files: added, changed and removed ones show in the preview; newest wins', async () => {
+  const a = await phone();
+  const ent = await a.addCat('Entertainment', 'e');
+  const b = await phone();
+  await b.bringIn(exportData(a.budget));
+  await a.service(ent, 'netflix', 'Netflix', '2026-01', 1549);
+  await a.service(ent, 'my-1a2b3c4d', 'Church choir CDs', '2026-01', 500);
+  let plan = await b.bringIn(exportData(a.budget));
+  assert.equal(plan.subs.length, 2);
+  const nf = plan.subs.find((x) => x.service === 'Netflix');
+  assert.equal(nf.from, null);
+  assert.equal(nf.to, 1549);
+  assert.equal(b.budget.amount(ent, '2026-05', 'a'), 2049);
+  assert.deepEqual(b.budget.services(ent, '2026-05').map((x) => x.n), ['Church choir CDs', 'Netflix']);
+  await a.service(ent, 'netflix', 'Netflix', '2026-03', null);
+  plan = await b.bringIn(exportData(a.budget));
+  assert.equal(plan.subs.length, 1);
+  assert.equal(plan.subs[0].to, null);
+  assert.equal(plan.subs[0].from, 1549);
+  assert.equal(b.budget.serviceTotal(ent, '2026-05'), 500);
+  assert.equal(b.budget.serviceTotal(ent, '2026-02'), 2049);
+  assert.equal((await b.bringIn(exportData(a.budget))).total, 0);
+  // a newer change on this phone beats an older one in the file
+  await b.service(ent, 'netflix', 'Netflix', '2026-03', 1799, Date.now() + 5000);
+  assert.equal((await b.bringIn(exportData(a.budget))).subs.length, 0);
+  assert.equal(b.budget.serviceTotal(ent, '2026-05'), 2299);
+  // a file from before services still opens, and broken ones are dropped
+  const old = exportData(a.budget);
+  delete old.subs;
+  assert.deepEqual(cleanImport(old).subs, []);
+  const bad = { ...exportData(a.budget), subs: [{ c: ent, s: 'BAD', n: 'x', m: '2026-01', v: 1 }, { c: ent, s: 'ok', n: '', m: '2026-01', v: 1 }, { c: ent, s: 'ok', n: 'x', m: '2026-01', v: -1 }, null] };
+  assert.deepEqual(cleanImport(bad).subs, []);
+  assert.throws(() => cleanImport({ ...exportData(a.budget), subs: {} }));
 });
 
 await step('the version line: the APK number in the Android app, "Web version" in the web app', () => {

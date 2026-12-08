@@ -2,7 +2,9 @@
 //   category records:  {t:'cat', n:label, k:'i'|'e', o:order, x:deleted?, u:changedAt}
 //   value records:     {t:'val', c:categoryId, m:'YYYY-MM', f:'p'|'a', v:cents|null, u:changedAt}
 //   keep records:      {t:'keep', c:categoryId, m:'YYYY-MM', f:'p'|'a', on:0|1, u:changedAt}
-//                      ("Keep for next months" switched on or off for one box, from that month on)
+//                      ("Repeat monthly" switched on or off for one box, from that month on)
+//   service records:   {t:'sub', c:categoryId, s:serviceKey, n:serviceName, m:'YYYY-MM', v:cents|null, u:changedAt}
+//                      (a subscription on the Entertainment item: its monthly amount from that month on; null = removed)
 // i.e. numbers tied to the field they belong to - no names, locations or user info.
 // `u` is when the field was last changed (ms). It decides which copy wins when a budget file from family is brought in.
 
@@ -11,8 +13,37 @@ export const APP_NAME = 'Ammon Family Values';
 // One small question each during guided setup: every income and every bill is its own item.
 export const DEFAULT_CATEGORIES = {
   i: ['Paycheck 1', 'Paycheck 2', 'Other income'],
-  e: ['Rent or mortgage', 'Electricity', 'Water and gas', 'Phone and internet', 'Groceries', 'Car payment', 'Gas and car care', 'Insurance', 'Dining out', 'Fun', 'Savings', 'Other'],
+  e: ['Rent or mortgage', 'Electricity', 'Water and gas', 'Phone and internet', 'Groceries', 'Car payment', 'Gas and car care', 'Insurance', 'Dining out', 'Entertainment', 'Savings', 'Other'],
 };
+
+/** The item that "+ Add entertainment" belongs to. Budgets made before this had "Fun"; the app renames it once. */
+export const ENTERTAINMENT = 'Entertainment';
+export const isEntertainment = (name) => String(name).trim().toLowerCase() === 'entertainment';
+
+/**
+ * The common streaming and subscription services offered by "+ Add entertainment" (current US names, late 2026).
+ * The key is what is stored; the name is shown. "Other" is not here: it is typed in, with a key of its own.
+ */
+export const SERVICES = [
+  ['Video', [
+    ['netflix', 'Netflix'], ['prime-video', 'Prime Video (Amazon)'], ['hulu', 'Hulu'], ['disney-plus', 'Disney+'],
+    ['hbo-max', 'HBO Max'], ['peacock', 'Peacock'], ['paramount-plus', 'Paramount+'], ['apple-tv', 'Apple TV'],
+    ['youtube-premium', 'YouTube Premium'], ['youtube-tv', 'YouTube TV'], ['espn', 'ESPN'], ['sling-tv', 'Sling TV'],
+    ['fubo', 'Fubo'], ['philo', 'Philo'], ['crunchyroll', 'Crunchyroll'], ['starz', 'Starz'], ['amc-plus', 'AMC+'],
+    ['discovery-plus', 'Discovery+'], ['britbox', 'BritBox'],
+  ]],
+  ['Music and audio', [
+    ['spotify', 'Spotify'], ['apple-music', 'Apple Music'], ['youtube-music', 'YouTube Music'], ['amazon-music', 'Amazon Music'],
+    ['pandora', 'Pandora'], ['siriusxm', 'SiriusXM'], ['audible', 'Audible'],
+  ]],
+  ['Games', [
+    ['xbox-game-pass', 'Xbox Game Pass'], ['playstation-plus', 'PlayStation Plus'], ['nintendo-switch-online', 'Nintendo Switch Online'],
+    ['apple-arcade', 'Apple Arcade'],
+  ]],
+  ['Reading and bundles', [
+    ['kindle-unlimited', 'Kindle Unlimited'], ['apple-one', 'Apple One'],
+  ]],
+];
 
 const HEX32 = /^[a-f0-9]{32}$/;
 export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -34,6 +65,9 @@ export const valPayload = (cat, month, field, cents, u = Date.now()) => ({ t: 'v
 export const catPayload = (name, kind, order, deleted = false, u = Date.now()) => ({ t: 'cat', n: name, k: kind, o: order, x: deleted ? 1 : 0, u });
 export const keepLabel = (cat, month, field) => `k|${cat}|${month}|${field}`;
 export const keepPayload = (cat, month, field, on, u = Date.now()) => ({ t: 'keep', c: cat, m: month, f: field, on: on ? 1 : 0, u });
+export const SERVICE_KEY = /^[a-z0-9-]{1,40}$/;
+export const subLabel = (cat, svc, month) => `s|${cat}|${svc}|${month}`;
+export const subPayload = (cat, svc, name, month, cents, u = Date.now()) => ({ t: 'sub', c: cat, s: svc, n: name, m: month, v: cents, u });
 const stamp = (u) => (Number.isSafeInteger(u) && u > 0 ? u : 0);
 
 /** "12.5", "$1,200", "1200.00", "12,50" -> cents. Empty -> {ok:true, cents:null} (clears the field). */
@@ -95,7 +129,7 @@ export const HELP = {
   },
   'phone and internet': {
     ask: 'Cell phone and home internet bills',
-    what: 'Every cell phone plan in the family plus home internet, added together for one month. Streaming services belong under "Fun".',
+    what: 'Every cell phone plan in the family plus home internet, added together for one month. Streaming services belong under "Entertainment".',
   },
   'car payment': {
     ask: 'Your monthly car loan or lease payments',
@@ -136,6 +170,10 @@ export const HELP = {
   'dining out': {
     ask: 'Restaurants, takeout, coffee, and delivery',
     what: 'Anything you buy that is already prepared: restaurants, fast food, coffee shops, and delivery apps.',
+  },
+  entertainment: {
+    ask: 'Entertainment, fun and subscriptions',
+    what: 'Outings, movies, hobbies, games, and anything else just for enjoyment. Streaming and other subscriptions go in with "+ Add entertainment" on the main screen, one by one, so if you list them there, leave them out of this number.',
   },
   fun: {
     ask: 'Fun and entertainment',
@@ -180,6 +218,9 @@ export class Budget {
     this.valU = new Map(); // 'cat|month|field' -> when it was last changed
     this.keeps = new Map(); // 'cat|month|field' -> {on: 0|1, u}: "Keep for next months" switched on or off in that month
     this.keepMonths = new Map(); // 'cat|field' -> months that have a keep record, oldest first
+    this.subs = new Map(); // 'cat|service|month' -> {n, v, u}: a service's monthly amount from that month on (v null: removed)
+    this.subMonths = new Map(); // 'cat|service' -> months that have a service record, oldest first
+    this.subKeys = new Map(); // cat -> Set of service keys it has ever had
   }
 
   /** Put one record into the budget. Returns false if it is not a valid record. */
@@ -210,7 +251,58 @@ export class Budget {
       this.keeps.set(key, { on: p.on, u: stamp(p.u) });
       return true;
     }
+    if (p.t === 'sub') {
+      if (!HEX32.test(p.c) || typeof p.s !== 'string' || !SERVICE_KEY.test(p.s) || !MONTH_RE.test(p.m)) return false;
+      if (typeof p.n !== 'string' || !p.n.trim() || p.n.length > 40) return false;
+      if (p.v !== null && (!Number.isSafeInteger(p.v) || p.v < 0 || p.v > 99_999_999_999)) return false;
+      const key = `${p.c}|${p.s}|${p.m}`;
+      if (!this.subs.has(key)) {
+        const list = this.subMonths.get(`${p.c}|${p.s}`) ?? [];
+        list.push(p.m);
+        list.sort();
+        this.subMonths.set(`${p.c}|${p.s}`, list);
+        if (!this.subKeys.has(p.c)) this.subKeys.set(p.c, new Set());
+        this.subKeys.get(p.c).add(p.s);
+      }
+      this.subs.set(key, { n: p.n, v: p.v, u: stamp(p.u) });
+      return true;
+    }
     return false;
+  }
+
+  /** One service as it stands in this month: the latest record for it in this month or before. Null: never added by then. */
+  serviceAt(cat, svc, month) {
+    const months = this.subMonths.get(`${cat}|${svc}`);
+    if (!months) return null;
+    for (let i = months.length - 1; i >= 0; i--) {
+      if (months[i] <= month) return { m: months[i], ...this.subs.get(`${cat}|${svc}|${months[i]}`) };
+    }
+    return null;
+  }
+  /** The services counted in this month (each stays from the month it was added until it is removed), by name. */
+  services(cat, month) {
+    const out = [];
+    for (const s of this.subKeys.get(cat) ?? []) {
+      const r = this.serviceAt(cat, s, month);
+      if (r && r.v !== null) out.push({ s, n: r.n, v: r.v, from: r.m });
+    }
+    return out.sort((a, b) => a.n.localeCompare(b.n) || (a.s < b.s ? -1 : 1));
+  }
+  serviceTotal(cat, month) {
+    return this.services(cat, month).reduce((t, x) => t + x.v, 0);
+  }
+  hasServices(cat) {
+    return (this.subKeys.get(cat)?.size ?? 0) > 0;
+  }
+  /**
+   * What a box adds up to: its own number (on Entertainment, the "Other" part) plus the services, which count in
+   * both Planned and Spent. Null when there is neither.
+   */
+  amount(cat, month, field) {
+    const own = this.get(cat, month, field);
+    const list = this.services(cat, month);
+    if (own === null && list.length === 0) return null;
+    return (own ?? 0) + list.reduce((t, x) => t + x.v, 0);
   }
 
   /** The number typed (or brought in) for exactly this month, or null. Keep is not looked at. */
@@ -269,8 +361,8 @@ export class Budget {
     const t = { incomeP: 0, incomeA: 0, expenseP: 0, expenseA: 0 };
     for (const c of this.cats.values()) {
       if (c.deleted) continue;
-      const p = this.get(c.id, month, 'p') ?? 0;
-      const a = this.get(c.id, month, 'a') ?? 0;
+      const p = this.amount(c.id, month, 'p') ?? 0;
+      const a = this.amount(c.id, month, 'a') ?? 0;
       if (c.kind === 'i') {
         t.incomeP += p;
         t.incomeA += a;
@@ -298,7 +390,12 @@ export function exportData(budget, now = Date.now()) {
     const [c, m, f] = key.split('|');
     if (budget.cats.has(c)) keeps.push({ c, m, f, on: k.on, u: k.u });
   }
-  return { v: 1, at: now, cats, vals, keeps };
+  const subs = [];
+  for (const [key, r] of budget.subs) {
+    const [c, svc, m] = key.split('|');
+    if (budget.cats.has(c)) subs.push({ c, s: svc, n: r.n, m, v: r.v, u: r.u });
+  }
+  return { v: 1, at: now, cats, vals, keeps, subs };
 }
 
 /** Checks the inside of a budget file and returns a clean copy. Throws if it is not a budget. */
@@ -306,8 +403,11 @@ export function cleanImport(data) {
   if (!data || typeof data !== 'object' || data.v !== 1 || !Array.isArray(data.cats) || !Array.isArray(data.vals)) {
     throw new Error('not a budget');
   }
-  if (data.keeps !== undefined && !Array.isArray(data.keeps)) throw new Error('not a budget'); // files from before Keep have none
-  if (data.cats.length > 2000 || data.vals.length > 200000 || (data.keeps?.length ?? 0) > 200000) throw new Error('too big');
+  if (data.keeps !== undefined && !Array.isArray(data.keeps)) throw new Error('not a budget'); // files from before Repeat have none
+  if (data.subs !== undefined && !Array.isArray(data.subs)) throw new Error('not a budget'); // nor from before services
+  if (data.cats.length > 2000 || data.vals.length > 200000 || (data.keeps?.length ?? 0) > 200000 || (data.subs?.length ?? 0) > 200000) {
+    throw new Error('too big');
+  }
   const probe = new Budget();
   const cats = [];
   for (const c of data.cats) {
@@ -324,7 +424,12 @@ export function cleanImport(data) {
     if (!r || typeof r !== 'object') continue;
     if (probe.apply('', { t: 'keep', c: r.c, m: r.m, f: r.f, on: r.on })) keeps.push({ c: r.c, m: r.m, f: r.f, on: r.on, u: stamp(r.u) });
   }
-  return { v: 1, at: stamp(data.at), cats, vals, keeps };
+  const subs = [];
+  for (const r of data.subs ?? []) {
+    if (!r || typeof r !== 'object') continue;
+    if (probe.apply('', { t: 'sub', c: r.c, s: r.s, n: r.n, m: r.m, v: r.v })) subs.push({ c: r.c, s: r.s, n: r.n, m: r.m, v: r.v, u: stamp(r.u) });
+  }
+  return { v: 1, at: stamp(data.at), cats, vals, keeps, subs };
 }
 
 const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -419,7 +524,26 @@ export function planMerge(budget, data, lastShared = 0) {
     keeps.push({ c, m: r.m, f: r.f, kind: kindOf(c, r.c), name: names.get(c) ?? '', on: r.on === 1, payload });
   }
   keeps.sort((a, b) => (a.m < b.m ? 1 : a.m > b.m ? -1 : 0) || a.name.localeCompare(b.name) || (a.f < b.f ? 1 : -1));
-  return { cats, vals, keeps, quiet, quietKeeps, kept, total: cats.length + vals.length + keeps.length };
+
+  // Services on Entertainment: each record (one service, from one month on) is newest-wins too.
+  const subs = [];
+  const quietSubs = [];
+  for (const r of data.subs ?? []) {
+    const c = idMap.get(r.c);
+    if (!c) continue;
+    const mine = budget.subs.get(`${c}|${r.s}|${r.m}`);
+    if (mine && ((mine.v === r.v && mine.n === r.n) || r.u <= mine.u)) continue;
+    const payload = subPayload(c, r.s, r.n, r.m, r.v, r.u);
+    const now = budget.serviceAt(c, r.s, r.m);
+    const from = now ? now.v : null;
+    if (!mine && from === r.v && (!now || now.n === r.n)) {
+      quietSubs.push({ c, s: r.s, m: r.m, payload });
+      continue;
+    }
+    subs.push({ c, s: r.s, m: r.m, name: names.get(c) ?? '', service: r.n, from, to: r.v, payload });
+  }
+  subs.sort((a, b) => (a.m < b.m ? 1 : a.m > b.m ? -1 : 0) || a.service.localeCompare(b.service));
+  return { cats, vals, keeps, subs, quiet, quietKeeps, quietSubs, kept, total: cats.length + vals.length + keeps.length + subs.length };
 }
 
 /** Every record that bringing in a budget file writes: items by their own id, amounts and Keep switches by label. */
@@ -428,6 +552,7 @@ export function planRecords(plan) {
   for (const c of plan.cats) out.push({ id: c.id, payload: c.payload });
   for (const v of [...plan.vals, ...(plan.quiet ?? [])]) out.push({ label: valLabel(v.c, v.m, v.f), payload: v.payload });
   for (const k of [...(plan.keeps ?? []), ...(plan.quietKeeps ?? [])]) out.push({ label: keepLabel(k.c, k.m, k.f), payload: k.payload });
+  for (const x of [...(plan.subs ?? []), ...(plan.quietSubs ?? [])]) out.push({ label: subLabel(x.c, x.s, x.m), payload: x.payload });
   return out;
 }
 

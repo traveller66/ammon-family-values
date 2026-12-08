@@ -399,3 +399,41 @@ dialog::backdrop { background: rgba(30, 15, 5, 0.55); }
 
 /* Version line (main screen, welcome screen, bottom of the Menu): small and quiet */
 .app-version { font-size: 0.72rem; margin-top: 0.4rem; opacity: 0.85; }
+
+/* Entertainment: the boxes show the whole amount (services + Other) and open the breakdown */
+.field-total { display: grid; gap: 0.25rem; min-width: 0; padding: 0; border: 0; background: none; text-align: left; color: inherit; font: inherit; }
+.total-amt { text-align: right; }
+.total-amt.empty { color: var(--line-strong); }
+.ent-hint { font-size: 0.82rem; color: var(--muted); margin-top: 0.45rem; }
+.ent-add {
+  width: 100%; margin-top: 0.6rem; min-height: 3rem; border-radius: 14px; border: 0;
+  background: var(--accent-soft); color: var(--accent-text); font-weight: 800; font-size: 1rem;
+}
+.ent-head { display: grid; gap: 0.2rem; }
+.ent-h { font-size: 1.1rem; font-weight: 800; margin: 0.4rem 0 0; }
+.ent-list { list-style: none; display: grid; gap: 0.5rem; padding: 0; margin: 0; }
+.ent-svc {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.15rem 0.5rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 0.3rem 0.4rem 0.7rem 0.8rem;
+}
+.ent-name { grid-row: 1; grid-column: 1; font-weight: 800; overflow-wrap: break-word; }
+.ent-remove { grid-row: 1; grid-column: 2; font-size: 0.85rem; padding: 0.5rem 0.4rem; }
+.ent-svc .money { grid-row: 2; grid-column: 1 / -1; margin-right: 0.4rem; }
+.money.sm { min-height: 2.9rem; padding: 0 0.55rem; }
+.amt.sm { font-size: 1.1rem; padding: 0.35rem 0; }
+.ent-sum { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ent-sum th, .ent-sum td { padding: 0.45rem 0.3rem; text-align: right; border-bottom: 1px solid var(--line); }
+.ent-sum th[scope="row"] { text-align: left; }
+.ent-sum thead th { font-size: 0.85rem; color: var(--muted); }
+.ent-sum tfoot th, .ent-sum tfoot td { font-weight: 800; font-size: 1.1rem; border-bottom: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* "+ Add entertainment" checklist */
+.enta-list { display: grid; gap: 0.4rem; }
+.svc-group { font-size: 0.82rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-text); margin: 0.6rem 0 0; }
+.svc { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 0 0.8rem; }
+.svc-pick { display: flex; align-items: center; gap: 0.7rem; min-height: 3rem; font-weight: 700; }
+.svc-pick input { flex: none; width: 1.4rem; height: 1.4rem; margin: 0; accent-color: var(--accent); }
+.svc-pick small { margin-left: auto; color: var(--good); font-weight: 700; font-size: 0.85rem; white-space: nowrap; }
+.svc-amt { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 0 0 0.75rem; }
+.svc-amt .svc-name { grid-column: 1 / -1; }
+.svc-per { color: var(--muted); font-size: 0.85rem; font-weight: 700; }
