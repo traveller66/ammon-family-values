@@ -2,6 +2,8 @@
 // Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,7 +11,8 @@ import { newFamilyKey, deriveVault, recordId, randomRecordId } from '../docs/vau
 import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, parseMoney } from '../docs/model.js';
 import { LocalBook } from '../docs/local.js';
 import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests } from '../docs/store.js';
-import { isNative, writeDocument, shareTextFile } from '../docs/native.js';
+import { isNative, writeDocument, shareTextFile, versionLabel } from '../docs/native.js';
+import { APP_VERSION } from '../docs/version.js';
 import { wrapKey, unwrapKey, validPin } from '../docs/lock.js';
 import { sealFile, parseFile, openFile, validPassword, fileName } from '../docs/share.js';
 import { makeSudoku, sudokuSolved, sudokuClashes, gradeSudoku, SCRAMBLE_WORDS, SCRAMBLE_EASY, SCRAMBLE_ROUND, makeScramble, CROSSWORD_WORDS, CROSSWORD_EASY, CROSSWORD_SIZE, CROSSWORD_EASY_SIZE, makeCrossword, layCrossword, GAME_KINDS, LEVELS } from '../docs/puzzles.js';
@@ -547,6 +550,47 @@ await step('backup and shared files go to Documents and the share sheet, as lock
   assert.equal(await shareTextFile('f.txt', text, { title: 't', message: 'm' }, disk.fs, { share: async (o) => shared.push(o) }), true);
   assert.deepEqual(shared[0].files, ['file:///CACHE/share/f.txt']);
   assert.equal(await shareTextFile('f.txt', text, { title: 't', message: 'm' }, disk.fs, { share: async () => { throw new Error('Share canceled'); } }), false);
+});
+
+await step('the version line: the APK number in the Android app, "Web version" in the web app', () => {
+  assert.equal(APP_VERSION, ''); // the repo's copy stays empty: only the Android build fills it in
+  assert.equal(versionLabel('1.4', true), 'Version 1.4');
+  assert.match(versionLabel('', false), /^Web version/);
+  assert.match(versionLabel('1.4', false), /^Web version/); // a browser never claims an APK number
+  assert.equal(versionLabel('', true), 'Version: test build');
+  const html = fs.readFileSync(path.join(DOCS, 'index.html'), 'utf8');
+  for (const id of ['welcome', 'budget', 'dlg-menu']) {
+    const start = html.indexOf(`id="${id}"`);
+    const end = html.indexOf(id === 'dlg-menu' ? '</dialog>' : id === 'budget' ? '<!-- Guided setup' : '</main>', start);
+    assert.ok(html.slice(start, end).includes('app-version'), `no version line in #${id}`);
+  }
+});
+await step('the Android build puts the same number in the APK, the app, and the release', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afv-build-'));
+  try {
+    const res = path.join(tmp, 'android/app/src/main/res');
+    fs.mkdirSync(path.join(res, 'mipmap-hdpi'), { recursive: true });
+    fs.mkdirSync(path.join(res, 'mipmap-anydpi-v26'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'android/app/build.gradle'), 'android {\n  defaultConfig {\n    versionCode 1\n    versionName "1.0"\n  }\n}\n');
+    fs.writeFileSync(path.join(tmp, 'android/app/src/main/AndroidManifest.xml'), '<manifest>\n  <application android:allowBackup="true">\n  </application>\n</manifest>\n');
+    fs.mkdirSync(path.join(tmp, 'docs/icons'), { recursive: true });
+    fs.copyFileSync(path.join(DOCS, 'icons/icon-192.png'), path.join(tmp, 'docs/icons/icon-192.png'));
+    fs.copyFileSync(path.join(DOCS, 'version.js'), path.join(tmp, 'docs/version.js'));
+    const script = path.resolve(DOCS, '../tools/android-setup.mjs');
+    execFileSync(process.execPath, [script, '7', path.join(tmp, 'android')], { cwd: tmp, stdio: 'pipe' });
+    const gradle = fs.readFileSync(path.join(tmp, 'android/app/build.gradle'), 'utf8');
+    assert.match(gradle, /versionCode 7\b/);
+    assert.match(gradle, /versionName "1\.7"/);
+    const built = await import(`${new URL(`file://${path.join(tmp, 'docs/version.js')}`).href}?t=${Date.now()}`);
+    assert.equal(built.APP_VERSION, '1.7');
+    assert.equal(versionLabel(built.APP_VERSION, true), 'Version 1.7');
+    const wf = fs.readFileSync(path.resolve(DOCS, '../.github/workflows/android.yml'), 'utf8');
+    assert.ok(wf.includes('"v1.${{ github.run_number }}"'), 'the release is not named v1.<build number>');
+    assert.ok(wf.indexOf('android-setup.mjs') < wf.indexOf('npx cap sync android'), 'the number must be written before docs/ is copied into the APK');
+    assert.equal(APP_VERSION, ''); // the repo's own copy was not touched
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

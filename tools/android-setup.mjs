@@ -1,6 +1,6 @@
 // Run by the GitHub build after "npx cap add android" has made the android/ folder.
 // It sets the things the generated Android project does not know about this app:
-//   - the version number (so a new APK installs over the old one and keeps the budget)
+//   - the version number (so a new APK installs over the old one and keeps the budget), also shown inside the app
 //   - permission to write the backup copy into Documents on older Android versions
 //   - no Google cloud backup of the app's data (the budget stays on the phone)
 //   - the app's own icon
@@ -21,6 +21,13 @@ edit(path.join(android, 'app/build.gradle'), (s) => {
   must(s, /versionCode\s+\d+/, 'no versionCode in app/build.gradle');
   must(s, /versionName\s+"[^"]*"/, 'no versionName in app/build.gradle');
   return s.replace(/versionCode\s+\d+/, `versionCode ${build}`).replace(/versionName\s+"[^"]*"/, `versionName "1.${build}"`);
+});
+
+// The same number inside the app (Menu and the bottom of the main screen). "npx cap sync" then copies docs/ into the APK.
+// This only changes the build machine's copy of docs/version.js; the one in the repo stays empty for the web version.
+edit(path.resolve('docs/version.js'), (s) => {
+  must(s, /export const APP_VERSION = '[^']*';/, "no APP_VERSION in docs/version.js");
+  return s.replace(/export const APP_VERSION = '[^']*';/, `export const APP_VERSION = '1.${build}';`);
 });
 
 edit(path.join(android, 'app/src/main/AndroidManifest.xml'), (s) => {
@@ -52,4 +59,4 @@ for (const dir of fs.readdirSync(res)) {
   }
 }
 if (icons) fs.rmSync(path.join(res, 'mipmap-anydpi-v26'), { recursive: true, force: true });
-console.log(`Android project set up: version 1.${build} (code ${build}), ${icons} icon files.`);
+console.log(`Android project set up: version 1.${build} (code ${build}, also shown in the app), ${icons} icon files.`);

@@ -11,7 +11,7 @@ import {
 import { LocalBook } from './local.js';
 import { wrapKey, unwrapKey, validPin } from './lock.js';
 import { sealFile, parseFile, openFile, fileName, validPassword, MIN_PASSWORD } from './share.js';
-import { isNative, writeDocument, shareTextFile, DOCUMENTS_PLACE } from './native.js';
+import { isNative, writeDocument, shareTextFile, DOCUMENTS_PLACE, versionLabel } from './native.js';
 import { mountGame } from './games.js';
 import { GAME_KINDS } from './puzzles.js';
 
@@ -1488,6 +1488,7 @@ async function boot() {
   await initStore(); // in the installed Android app this reads the budget file from the phone
   applySize();
   if (!isNative() && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  for (const el of document.querySelectorAll('.app-version')) el.textContent = versionLabel();
   if (inBrowserTab()) {
     showInstallPage(); // nothing else is started: no budget is read or shown in a browser tab
     return;

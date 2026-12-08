@@ -384,3 +384,6 @@ dialog::backdrop { background: rgba(30, 15, 5, 0.55); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Version line (main screen, welcome screen, bottom of the Menu): small and quiet */
+.app-version { font-size: 0.72rem; margin-top: 0.4rem; opacity: 0.85; }
