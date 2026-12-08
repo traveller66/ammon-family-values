@@ -8,9 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { newFamilyKey, deriveVault, recordId, randomRecordId } from '../docs/vault.js';
-import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth, subLabel, subPayload, SERVICES, SERVICE_KEY, isEntertainment } from '../docs/model.js';
+import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth, subLabel, subPayload, SERVICES, SERVICE_KEY, isEntertainment, demoRecords } from '../docs/model.js';
 import { LocalBook } from '../docs/local.js';
-import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests } from '../docs/store.js';
+import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests, useMemoryOnly } from '../docs/store.js';
 import { isNative, writeDocument, shareTextFile, versionLabel } from '../docs/native.js';
 import { APP_VERSION } from '../docs/version.js';
 import { wrapKey, unwrapKey, validPin } from '../docs/lock.js';
@@ -741,6 +741,51 @@ await step('services travel in budget files: added, changed and removed ones sho
   assert.throws(() => cleanImport({ ...exportData(a.budget), subs: {} }));
 });
 
+await step('demo mode: three months of made-up numbers, using Repeat monthly and Entertainment services', () => {
+  let n = 0;
+  const newId = () => (++n).toString(16).padStart(32, '0');
+  for (const month of ['2026-12', '2027-01']) { // also across the turn of a year
+    const recs = demoRecords(month, newId, 1000);
+    const b = new Budget();
+    for (const r of recs) assert.ok(b.apply(r.id ?? '', r.payload), JSON.stringify(r.payload));
+    assert.ok(recs.every((r) => ['cat', 'val', 'keep', 'sub'].includes(r.payload.t)));
+    assert.deepEqual(b.categories('i').map((c) => c.name), DEFAULT_CATEGORIES.i);
+    assert.deepEqual(b.categories('e').map((c) => c.name), DEFAULT_CATEGORIES.e);
+    const id = (name) => [...b.cats.values()].find((c) => c.name === name).id;
+    const [m2, m1] = [shiftMonth(month, -2), shiftMonth(month, -1)];
+    assert.equal(b.get(id('Rent or mortgage'), month, 'p'), 145000);
+    assert.equal(b.source(id('Rent or mortgage'), month, 'p'), m2); // carried by Repeat monthly
+    assert.equal(b.services(id('Entertainment'), month).length, 3);
+    assert.equal(b.get(id('Water and gas'), month, 'a'), null); // so "Use last month's" has something to show
+    assert.equal(b.get(id('Water and gas'), m1, 'a'), 7980);
+    for (const m of [m2, m1, month]) {
+      const t = b.totals(m);
+      assert.ok(t.incomeP > t.expenseP && t.expenseA > 0, m);
+    }
+    assert.equal(b.totals(shiftMonth(month, -3)).expenseA, 0); // nothing before the three months
+  }
+});
+await step('demo mode keeps everything in memory: the phone\'s storage is never read or written', async () => {
+  const real = new Map([['fb.key', 'my-real-key'], ['fb.cache', '{"room":"x","records":{}}']]);
+  const fake = { getItem: (k) => real.get(k) ?? null, setItem: (k, v) => real.set(k, String(v)), removeItem: (k) => real.delete(k), key: () => null, get length() { return real.size; } };
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: fake, configurable: true });
+  try {
+    assert.equal(appStore.get('fb.key'), 'my-real-key'); // normally the browser's storage is used
+    useMemoryOnly();
+    assert.equal(await initStore(), 'memory');
+    assert.equal(appStore.get('fb.key'), null); // the real budget is not read
+    appStore.set('fb.key', 'demo-key');
+    appStore.set('fb.size', 'xl');
+    assert.equal(appStore.get('fb.key'), 'demo-key');
+    appStore.clearAll();
+    assert.deepEqual([...real.entries()], [['fb.key', 'my-real-key'], ['fb.cache', '{"room":"x","records":{}}']]); // untouched
+  } finally {
+    resetStoreForTests();
+    if (had) Object.defineProperty(globalThis, 'localStorage', had);
+    else delete globalThis.localStorage;
+  }
+});
 await step('the version line: the APK number in the Android app, "Web version" in the web app', () => {
   assert.equal(APP_VERSION, ''); // the repo's copy stays empty: only the Android build fills it in
   assert.equal(versionLabel('1.4', true), 'Version 1.4');

@@ -9,7 +9,9 @@
 import { plugin } from './native.js';
 
 const mem = new Map();
+let memoryOnly = false; // demo mode: nothing is read from or written to the phone's storage
 const ls = () => {
+  if (memoryOnly) return null;
   try {
     return globalThis.localStorage ?? null;
   } catch {
@@ -26,6 +28,14 @@ export function createMemoryStore() {
     del: (k) => void m.delete(k),
     clearAll: () => m.clear(),
   };
+}
+
+/** Demo mode: from now on everything stays in this tab's memory and is gone when the tab closes or reloads. */
+export function useMemoryOnly() {
+  memoryOnly = true;
+  fs = null;
+  file = null;
+  mem.clear();
 }
 
 /* ------------------------------------------------------------------ the file (installed app only) */
@@ -86,6 +96,7 @@ export const flushStore = () => (file ? writing ?? Promise.resolve() : Promise.r
  * over anything the app had saved the old way). Returns 'file' or 'browser'.
  */
 export async function initStore(filesystem = plugin('Filesystem')) {
+  if (memoryOnly) return 'memory';
   if (!filesystem) {
     try {
       globalThis.navigator?.storage?.persist?.()?.catch?.(() => {}); // ask the browser not to clear this site on its own
@@ -116,6 +127,7 @@ export async function initStore(filesystem = plugin('Filesystem')) {
 
 /** Tests only: go back to browser/memory storage. */
 export function resetStoreForTests() {
+  memoryOnly = false;
   fs = null;
   file = null;
   counter = 0;

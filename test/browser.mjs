@@ -715,6 +715,54 @@ try {
   await tab.close();
   ok('a phone that already has a budget still gets only the install page in a browser tab');
 
+  /* ---------------- demo mode for reviewers: made-up numbers in a browser tab, nothing saved ---------------- */
+  {
+    const tab = await A.ctx.newPage(); // a plain tab, on a phone that has a real budget (and the PIN lock on)
+    tab.on('pageerror', (e) => errors.push(`demo: ${e.message}`));
+    tab.on('console', (m) => { if (m.type() === 'error') errors.push(`demo: ${m.text()}`); });
+    tab.on('request', (r) => requests.push({ url: r.url(), method: r.method() }));
+    tab.on('dialog', (d) => d.accept());
+    await tab.goto(URL0);
+    await tab.locator('#install:not([hidden])').waitFor();
+    const real = () => tab.evaluate(() => JSON.stringify(Object.keys(localStorage).sort().map((k) => [k, localStorage.getItem(k)])));
+    const before = await real();
+    assert.ok(before.includes('fb.cache'));
+    await shot({ page: tab }, '10-install-page-demo');
+    await tab.click('#btn-demo');
+    await tab.locator('#budget:not([hidden])').waitFor();
+    assert.ok(new URL(tab.url()).searchParams.has('demo'));
+    assert.equal(await tab.isVisible('#demo-bar'), true);
+    assert.equal(await tab.isVisible('#lock'), false); // the real budget's PIN lock is not involved
+    const D = { page: tab, name: 'demo' };
+    const item = (name) => tab.locator('.item', { has: tab.locator('.name-text', { hasText: new RegExp(`^${name}$`) }) });
+    assert.equal(await item('Rent or mortgage').locator('input.amt').nth(0).inputValue(), '1450');
+    assert.match(await item('Rent or mortgage').locator('.carried').nth(0).textContent(), /^From /);
+    assert.equal(await item('Entertainment').locator('.ent-show').textContent(), 'See breakdown · 3 services');
+    assert.match(await item('Water and gas').locator('.use-last').nth(1).textContent(), /79\.80/);
+    assert.equal(await spent(D, 'Groceries'), '412.38');
+    await noOverflow(D, 'demo');
+    await shot(D, '11-demo');
+    // everything works in the demo, and nothing reaches this phone's real storage
+    await addSpending(D, 'Groceries', '10');
+    assert.equal(await spent(D, 'Groceries'), '422.38');
+    await item('Entertainment').locator('.ent-show').click();
+    await tab.locator('#dlg-ent[open]').waitFor();
+    await tab.click('#ent-close');
+    await tab.click('#prev-month');
+    assert.equal(await spent(D, 'Groceries'), '712.10');
+    assert.equal(await real(), before);
+    // a reload starts the demo fresh
+    await tab.reload();
+    await tab.locator('#budget:not([hidden])').waitFor();
+    assert.equal(await spent(D, 'Groceries'), '412.38');
+    assert.equal(await real(), before);
+    await tab.click('#demo-exit');
+    await tab.locator('#install:not([hidden])').waitFor();
+    assert.equal(await real(), before);
+    await tab.close();
+  }
+  ok('demo mode: "Try the demo" in a browser tab opens a made-up budget that works but never touches the phone\'s real budget, and starts fresh each time');
+
   /* ---------------- the installed Android app (APK): a pretend Android shell with a pretend disk ---------------- */
   // The real shell cannot run here, so the page is given the same calls it offers (Capacitor's Filesystem and Share),
   // backed by a "disk" that outlives reloads. What is checked is everything the app does with them.
