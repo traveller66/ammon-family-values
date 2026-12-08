@@ -6,7 +6,7 @@ import { store, initStore, onStoreProblem } from './store.js';
 import {
   APP_NAME, DEFAULT_CATEGORIES, Budget, monthKey, shiftMonth, monthLabel,
   parseMoney, formatMoney, centsToInput, valLabel, valPayload, catPayload, helpFor,
-  exportData, cleanImport, planMerge,
+  exportData, cleanImport, planMerge, planRecords, keepRecords,
 } from './model.js';
 import { LocalBook } from './local.js';
 import { wrapKey, unwrapKey, validPin } from './lock.js';
@@ -115,6 +115,20 @@ function setValue(catId, m, field, cents) {
     budget.apply(rid, payload);
     scheduleRender();
     await book.put(rid, payload);
+  });
+}
+/** "Keep for next months" on one box, switched on or off in the month on screen. */
+function setKeep(catId, m, field, on) {
+  return enqueue(async () => {
+    if (!book || !vault) return;
+    const entries = [];
+    for (const r of keepRecords(budget, catId, m, field, on)) {
+      const rid = await recordId(vault, r.label);
+      budget.apply(rid, r.payload);
+      entries.push([rid, r.payload]);
+    }
+    scheduleRender();
+    await book.putMany(entries);
   });
 }
 async function seedDefaults() {
@@ -230,7 +244,21 @@ function makeRow(id, kind) {
     row[`${field}Cur`] = cur;
     wireAmount(id, field, input);
     row[`${field}In`] = input;
-    return h('label', { class: 'field' }, h('span', { class: 'field-cap', text: caps[field] }), h('span', { class: 'money' }, cur, input));
+    // "Repeat monthly": this box's number carries into the following months until it is switched off.
+    const keep = h('input', { type: 'checkbox', onchange: (e) => keepChanged(id, field, caps[field], e.target.checked) });
+    row[`${field}Keep`] = keep;
+    // When Keep is off: copy last month's number into this month, once.
+    row[`${field}LastAmt`] = h('small');
+    row[`${field}Last`] = h('button', { class: 'use-last', type: 'button', onclick: () => useLastMonth(id, field, caps[field]) }, h('span', { text: "Use last month's" }), row[`${field}LastAmt`]);
+    row[`${field}From`] = h('span', { class: 'carried', hidden: true });
+    return h(
+      'div',
+      { class: 'field' },
+      h('label', { class: 'field-main' }, h('span', { class: 'field-cap', text: caps[field] }), h('span', { class: 'money' }, cur, input)),
+      h('label', { class: 'keep' }, keep, h('span', { text: 'Repeat monthly' })),
+      row[`${field}From`],
+      row[`${field}Last`],
+    );
   };
   row.el = h(
     'article',
@@ -275,6 +303,11 @@ function updateRow(row, cat) {
     row.pIn.setAttribute('aria-label', `${cat.name}, ${row.kind === 'i' ? 'expected' : 'planned'}`);
     row.aIn.setAttribute('aria-label', `${cat.name}, ${row.kind === 'i' ? 'received' : 'spent'}`);
     row.quick.setAttribute('aria-label', `${row.kind === 'i' ? 'Add money received to' : 'Add spending to'} ${cat.name}`);
+    for (const f of ['p', 'a']) {
+      const cap = fieldName(row.kind, f).toLowerCase();
+      row[`${f}Keep`].setAttribute('aria-label', `${cat.name}, ${cap}: repeat this amount in the next months`);
+      row[`${f}Last`].setAttribute('aria-label', `${cat.name}, ${cap}: use last month's amount`);
+    }
   }
   const sym = currencySymbol();
   row.pCur.textContent = sym;
@@ -285,6 +318,22 @@ function updateRow(row, cat) {
     if (document.activeElement === input) continue; // never overwrite what someone is typing
     const s = centsToInput(v);
     if (input.value !== s) input.value = s;
+  }
+  const prev = shiftMonth(month, -1);
+  for (const [f, v] of [['p', p], ['a', a]]) {
+    const on = budget.kept(cat.id, month, f);
+    if (row[`${f}Keep`].checked !== on) row[`${f}Keep`].checked = on;
+    const from = on ? budget.source(cat.id, month, f) : null;
+    const note = from && from !== month ? `From ${shortMonth(from)}` : '';
+    row[`${f}From`].hidden = !note;
+    if (row[`${f}From`].textContent !== note) row[`${f}From`].textContent = note;
+    const last = on ? null : budget.get(cat.id, prev, f);
+    row[`${f}Last`].hidden = on || last === null; // shown while Repeat is off and last month has a number to use
+    if (last !== null) {
+      row[`${f}Last`].disabled = last === v;
+      const text = last === v ? `Same: ${fmt(last)}` : fmt(last);
+      if (row[`${f}LastAmt`].textContent !== text) row[`${f}LastAmt`].textContent = text;
+    }
   }
   const pn = p ?? 0;
   const an = a ?? 0;
@@ -333,6 +382,30 @@ function wireAmount(catId, field, input) {
       box()?.classList.remove('invalid');
     }
   });
+}
+
+/** "Dec 2026": short enough for the small notes under the boxes. */
+function shortMonth(m) {
+  const [y, mo] = m.split('-').map(Number);
+  return new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+}
+
+function keepChanged(catId, field, cap, on) {
+  const c = budget.cats.get(catId);
+  const m = month;
+  setKeep(catId, m, field, on);
+  if (c) toast(on ? 'Repeats in the next months' : `Stops repeating after ${shortMonth(m)}`);
+}
+
+/** "Use last month's": puts last month's number (its own, or the one Repeat carried into it) into this month. */
+function useLastMonth(catId, field, cap) {
+  const m = month;
+  const prev = shiftMonth(m, -1);
+  const v = budget.get(catId, prev, field);
+  const c = budget.cats.get(catId);
+  if (v === null || !c) return;
+  setValue(catId, m, field, v);
+  toast(`Used ${fmt(v)} from ${shortMonth(prev)}`);
 }
 
 function changeMonth(delta) {
@@ -1103,6 +1176,9 @@ function importFlow() {
 }
 
 const FIELD_NAME = { ip: 'Expected', ia: 'Received', ep: 'Planned', ea: 'Spent' };
+function fieldName(kind, f) {
+  return FIELD_NAME[kind + f];
+}
 
 async function handleImportText(text) {
   const err = $('#im-error');
@@ -1172,6 +1248,17 @@ function showPreview(plan) {
     else if (c.change === 'removed') lines.push(h('li', {}, h('b', { text: 'Removed item' }), h('span', { text: c.name })));
     else if (c.change === 'renamed') lines.push(h('li', {}, h('b', { text: 'Renamed' }), h('span', { text: `${c.was} → ${c.name}` })));
   }
+  for (const k of plan.keeps ?? []) {
+    lines.push(
+      h(
+        'li',
+        {},
+        h('b', { text: `${k.name} · ${FIELD_NAME[k.kind + k.f]}` }),
+        h('span', { class: 'muted', text: monthLabel(k.m) }),
+        h('span', { class: 'delta', text: k.on ? 'Repeat monthly: on' : 'Repeat monthly: off' }),
+      ),
+    );
+  }
   for (const v of plan.vals) {
     lines.push(
       h(
@@ -1200,14 +1287,10 @@ function applyPlan(plan) {
   return enqueue(async () => {
     if (!book || !vault) return;
     const entries = [];
-    for (const c of plan.cats) {
-      budget.apply(c.id, c.payload);
-      entries.push([c.id, c.payload]);
-    }
-    for (const v of plan.vals) {
-      const rid = await recordId(vault, valLabel(v.c, v.m, v.f));
-      budget.apply(rid, v.payload);
-      entries.push([rid, v.payload]);
+    for (const r of planRecords(plan)) {
+      const rid = r.id ?? (await recordId(vault, r.label));
+      budget.apply(rid, r.payload);
+      entries.push([rid, r.payload]);
     }
     await book.putMany(entries);
     markShared();
