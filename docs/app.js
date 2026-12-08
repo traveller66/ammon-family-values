@@ -301,7 +301,7 @@ function makeRow(id, kind) {
     h('div', { class: 'item-head' }, row.name, row.info, row.status),
     row.help,
     h('div', { class: 'pair' }, mk('p'), mk('a')),
-    (row.entHint = h('p', { class: 'ent-hint', hidden: true, text: 'Tap an amount to see what makes it up.' })),
+    (row.entShow = h('button', { class: 'ent-show', type: 'button', hidden: true, onclick: () => openBreakdown(id) })),
     (row.addEnt = h('button', { class: 'ent-add', type: 'button', hidden: true, text: '+ Add entertainment', onclick: () => openEntPicker(id) })),
     (row.quick = h('button', { class: 'quick', type: 'button', text: kind === 'i' ? '+ Add money received' : '+ Add spending', onclick: () => openAdd(id, kind) })),
     kind === 'e' ? (row.bar = h('div', { class: 'bar' }, h('i'))) : null,
@@ -377,7 +377,13 @@ function updateRow(row, cat) {
   const ent = row.kind === 'e' && (isEntertainment(cat.name) || budget.hasServices(cat.id));
   row.el.classList.toggle('ent', ent);
   row.addEnt.hidden = !ent;
-  row.entHint.hidden = !ent;
+  row.entShow.hidden = !ent;
+  if (ent) {
+    const n = budget.services(cat.id, month).length;
+    const text = n ? `See breakdown · ${n} service${n === 1 ? '' : 's'}` : 'See breakdown';
+    if (row.entShow.textContent !== text) row.entShow.textContent = text;
+    row.entShow.setAttribute('aria-label', `${text} in ${cat.name}`);
+  }
   for (const [f, t] of [['p', pt], ['a', at]]) {
     row[`${f}Main`].hidden = ent;
     row[`${f}Ctl`].hidden = ent;

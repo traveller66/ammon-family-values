@@ -539,7 +539,13 @@ try {
     // the amounts show services (+ Other) in Planned and in Spent
     assert.equal(await total(0), '32.48');
     assert.equal(await total(1), '32.48');
-    // tapping an amount shows what makes it up
+    // "See breakdown" shows what makes it up, and so does tapping an amount
+    assert.equal(await ent.locator('.ent-show').textContent(), 'See breakdown · 3 services');
+    assert.equal(await item('Groceries').locator('.ent-show').isVisible(), false);
+    await ent.locator('.ent-show').click();
+    await B.page.locator('#dlg-ent[open]').waitFor();
+    assert.equal(await B.page.locator('#ent-list .ent-svc').count(), 3);
+    await B.page.click('#ent-close');
     await ent.locator('.field-total').nth(1).click();
     await B.page.locator('#dlg-ent[open]').waitFor();
     assert.deepEqual(await B.page.locator('#ent-list .ent-name').allTextContents(), ['Choir tickets', 'Netflix', 'Spotify']);
@@ -602,7 +608,7 @@ try {
     assert.equal(await item('Fun').count(), 0);
     assert.equal(await item('Entertainment').count(), 1);
   }
-  ok('"+ Add entertainment" lists common services and Other; the amounts add up in Planned and Spent, every month until removed; tapping one shows the breakdown; Fun becomes Entertainment');
+  ok('"+ Add entertainment" lists common services and Other; the amounts add up in Planned and Spent, every month until removed; "See breakdown" or tapping an amount shows the breakdown; Fun becomes Entertainment');
 
   /* ---------------- puzzles from the menu ---------------- */
   // Easy mode chosen during setup shows in the menu; switching it off there brings hard puzzles back.
