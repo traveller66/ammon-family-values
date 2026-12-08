@@ -156,6 +156,49 @@
     </form>
   </dialog>
 
+  <!-- Entertainment: what makes up its amounts -->
+  <dialog id="dlg-ent" class="sheet-dlg" aria-labelledby="ent-title">
+    <div class="sheet">
+      <div class="ent-head">
+        <h2 id="ent-title">Entertainment</h2>
+        <p id="ent-month" class="hint"></p>
+      </div>
+      <div class="ent-head">
+        <h3 class="ent-h">Services</h3>
+        <p class="hint">Each one counts in Planned and Spent every month until you remove it. A new amount counts from this month on.</p>
+      </div>
+      <ul id="ent-list" class="ent-list"></ul>
+      <p id="ent-none" class="hint">None yet.</p>
+      <button id="ent-add" class="btn btn-secondary" type="button">+ Add entertainment</button>
+      <div class="ent-head">
+        <h3 class="ent-h">Other</h3>
+        <p class="hint">Anything that is not a listed service: movies, concerts, outings.</p>
+      </div>
+      <div id="ent-other" class="pair"></div>
+      <table class="ent-sum">
+        <thead><tr><th scope="col"><span class="sr-only">Part</span></th><th scope="col">Planned</th><th scope="col">Spent</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Services</th><td id="ent-svc-p"></td><td id="ent-svc-a"></td></tr>
+          <tr><th scope="row">Other</th><td id="ent-oth-p"></td><td id="ent-oth-a"></td></tr>
+        </tbody>
+        <tfoot><tr><th scope="row">Total</th><td id="ent-tot-p"></td><td id="ent-tot-a"></td></tr></tfoot>
+      </table>
+      <button id="ent-close" class="btn btn-ghost" type="button">Close</button>
+    </div>
+  </dialog>
+
+  <!-- "+ Add entertainment": common services, and Other -->
+  <dialog id="dlg-ent-add" class="sheet-dlg" aria-labelledby="enta-title">
+    <form id="enta-form" class="sheet" novalidate>
+      <h2 id="enta-title">Add entertainment</h2>
+      <p class="hint">Check what you pay for and type its monthly amount. It stays in every month until you remove it.</p>
+      <div id="enta-list" class="enta-list"></div>
+      <p id="enta-error" class="notice error" role="alert" hidden></p>
+      <button id="enta-go" class="btn btn-primary btn-xl" type="submit">Add</button>
+      <button id="enta-cancel" class="btn btn-ghost" type="button">Cancel</button>
+    </form>
+  </dialog>
+
   <!-- Choose or confirm a PIN -->
   <dialog id="dlg-pin" class="sheet-dlg" aria-labelledby="pin-title">
     <form id="pin-form" class="sheet" novalidate>

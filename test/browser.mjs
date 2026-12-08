@@ -508,6 +508,108 @@ try {
   }
   ok('"Repeat monthly" carries a box into the following months until switched off, and "Use last month\'s" copies last month\'s number once');
 
+  /* ---------------- Entertainment: services, Other, and the breakdown (phone B) ---------------- */
+  {
+    const settle = () => B.page.waitForTimeout(400);
+    const item = (name) => B.page.locator('.item', { has: B.page.locator('.name-text', { hasText: new RegExp(`^${name}$`) }) });
+    const ent = item('Entertainment');
+    const total = (n) => ent.locator('.field-total .total-amt').nth(n).textContent();
+    const svc = (name) => B.page.locator('#enta-list .svc', { has: B.page.locator('.svc-label', { hasText: new RegExp(`^${name.replace(/[+()]/g, '\\$&')}$`) }) });
+    assert.equal(await ent.locator('.ent-add').isVisible(), true);
+    assert.equal(await item('Groceries').locator('.ent-add').isVisible(), false); // only on Entertainment
+    await ent.locator('.ent-add').click();
+    await B.page.locator('#dlg-ent-add[open]').waitFor();
+    for (const name of ['Netflix', 'Hulu', 'Disney+', 'HBO Max', 'Spotify', 'Other']) assert.equal(await svc(name).count(), 1, name);
+    await B.page.click('#enta-go');
+    assert.match(await B.page.textContent('#enta-error'), /Check one/);
+    await svc('Netflix').locator('input[type=checkbox]').check();
+    await svc('Netflix').locator('input.amt').fill('15.49');
+    await svc('Spotify').locator('input[type=checkbox]').check();
+    await svc('Spotify').locator('input.amt').fill('11.99');
+    await svc('Other').locator('input[type=checkbox]').check();
+    await B.page.click('#enta-go');
+    assert.match(await B.page.textContent('#enta-error'), /what the other one is called/);
+    await svc('Other').locator('.svc-name').fill('Choir tickets');
+    await svc('Other').locator('input.amt').fill('5');
+    await noOverflow(B, 'add entertainment');
+    await shot(B, '08-add-entertainment');
+    await B.page.click('#enta-go');
+    await B.page.waitForFunction(() => !document.querySelector('#dlg-ent-add').open);
+    await settle();
+    // the amounts show services (+ Other) in Planned and in Spent
+    assert.equal(await total(0), '32.48');
+    assert.equal(await total(1), '32.48');
+    // "See breakdown" shows what makes it up, and so does tapping an amount
+    assert.equal(await ent.locator('.ent-show').textContent(), 'See breakdown · 3 services');
+    assert.equal(await item('Groceries').locator('.ent-show').isVisible(), false);
+    await ent.locator('.ent-show').click();
+    await B.page.locator('#dlg-ent[open]').waitFor();
+    assert.equal(await B.page.locator('#ent-list .ent-svc').count(), 3);
+    await B.page.click('#ent-close');
+    await ent.locator('.field-total').nth(1).click();
+    await B.page.locator('#dlg-ent[open]').waitFor();
+    assert.deepEqual(await B.page.locator('#ent-list .ent-name').allTextContents(), ['Choir tickets', 'Netflix', 'Spotify']);
+    assert.match(await B.page.textContent('#ent-svc-p'), /32\.48/);
+    const other = (n) => B.page.locator('#ent-other input.amt').nth(n);
+    await other(0).fill('20');
+    await other(0).blur();
+    await other(1).fill('12.50');
+    await other(1).blur();
+    await settle();
+    assert.match(await B.page.textContent('#ent-oth-a'), /12\.50/);
+    assert.match(await B.page.textContent('#ent-tot-p'), /52\.48/);
+    assert.match(await B.page.textContent('#ent-tot-a'), /44\.98/);
+    await noOverflow(B, 'entertainment breakdown');
+    await shot(B, '09-entertainment-breakdown');
+    // a new price counts from this month on; Remove takes one out from this month on
+    const nf = B.page.locator('#ent-list .ent-svc', { hasText: 'Netflix' }).locator('input.amt');
+    await nf.fill('17.99');
+    await nf.blur();
+    await B.page.locator('#ent-list .ent-svc', { hasText: 'Spotify' }).locator('.ent-remove').click();
+    await settle();
+    assert.deepEqual(await B.page.locator('#ent-list .ent-name').allTextContents(), ['Choir tickets', 'Netflix']);
+    assert.match(await B.page.textContent('#ent-svc-p'), /22\.99/);
+    // "+ Add entertainment" from inside the breakdown shows what is already added
+    await B.page.click('#ent-add');
+    await B.page.locator('#dlg-ent-add[open]').waitFor();
+    assert.equal(await svc('Netflix').locator('input[type=checkbox]').isDisabled(), true);
+    assert.match(await svc('Netflix').textContent(), /Added · \$17\.99/);
+    await B.page.click('#enta-cancel');
+    await B.page.click('#ent-close');
+    assert.equal(await total(0), '42.99');
+    assert.equal(await total(1), '35.49');
+    // "+ Add spending" goes into Other, and the amount shows the whole
+    await addSpending(B, 'Entertainment', '8');
+    assert.equal(await total(1), '43.49');
+    // next month: the services carry, Other does not (its Repeat monthly is off)
+    await B.page.click('#next-month');
+    assert.equal(await total(0), '22.99');
+    assert.equal(await total(1), '22.99');
+    await B.page.click('#prev-month');
+    // after a restart (the app opens on this month: step forward to the month the services were added in)
+    const shown = await B.page.textContent('#month-label');
+    await B.page.reload();
+    await B.page.locator('#budget:not([hidden])').waitFor();
+    for (let i = 0; i < 24 && (await B.page.textContent('#month-label')) !== shown; i++) await B.page.click('#next-month');
+    assert.equal(await B.page.textContent('#month-label'), shown);
+    assert.equal(await total(0), '42.99');
+    await B.page.click('#next-month');
+    assert.equal(await total(0), '22.99');
+    // a budget from before this has "Fun": opening the new version renames it Entertainment, once
+    await ent.locator('.item-name').click();
+    await B.page.fill('#cat-name', 'Fun');
+    await B.page.click('#cat-form button[type=submit]');
+    await settle();
+    assert.equal(await item('Fun').count(), 1);
+    await B.page.evaluate(() => localStorage.removeItem('fb.ent'));
+    await B.page.reload();
+    await B.page.locator('#budget:not([hidden])').waitFor();
+    await settle();
+    assert.equal(await item('Fun').count(), 0);
+    assert.equal(await item('Entertainment').count(), 1);
+  }
+  ok('"+ Add entertainment" lists common services and Other; the amounts add up in Planned and Spent, every month until removed; "See breakdown" or tapping an amount shows the breakdown; Fun becomes Entertainment');
+
   /* ---------------- puzzles from the menu ---------------- */
   // Easy mode chosen during setup shows in the menu; switching it off there brings hard puzzles back.
   await A.page.click('#btn-menu');
@@ -569,7 +671,7 @@ try {
   await A.page.click('#lock-go');
   await A.page.locator('#budget:not([hidden])').waitFor({ timeout: 15000 });
   assert.equal(await spent(A, 'Groceries'), '117.50');
-  await addSpending(A, 'Fun', '12');
+  await addSpending(A, 'Entertainment', '12');
   const third = await saveExport(A, null); // sending still works with no internet and the lock on
   assert.ok(fs.readFileSync(third.file, 'utf8').includes('ammon-family-values'));
   await A.page.click('#ex-close');
