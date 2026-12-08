@@ -220,6 +220,7 @@ try {
   await A.page.goto(URL0);
   await A.page.evaluate(() => localStorage.setItem('fb.gameN', '0'));
   await A.page.locator('#welcome:not([hidden])').waitFor();
+  assert.match(await A.page.textContent('#welcome-backup'), /saved a backup file/); // web version: where a backup would be
   await noOverflow(A, 'welcome');
   await shot(A, '01-welcome');
   await A.page.click('#btn-new');
@@ -351,6 +352,15 @@ try {
   await A.page.reload();
   await A.page.locator('#budget:not([hidden])').waitFor();
   assert.equal(await spent(A, 'Groceries'), '82.50');
+  // web version: no backup file yet, so the main screen says so; "Later" puts it off, even after a restart
+  await A.page.locator('#backup-note:not([hidden])').waitFor();
+  assert.match(await A.page.textContent('#backup-text'), /No backup yet/);
+  await shot(A, '05-web-no-backup');
+  await A.page.click('#backup-later');
+  assert.equal(await A.page.isVisible('#backup-note'), false);
+  await A.page.reload();
+  await A.page.locator('#budget:not([hidden])').waitFor();
+  assert.equal(await A.page.isVisible('#backup-note'), false);
   ok('budget screen works and survives a reload');
 
   /* ---------------- A sends, B opens ---------------- */
@@ -610,6 +620,32 @@ try {
   }
   ok('"+ Add entertainment" lists common services and Other; the amounts add up in Planned and Spent, every month until removed; "See breakdown" or tapping an amount shows the breakdown; Fun becomes Entertainment');
 
+  /* ---------------- web version: an old backup file with changes since (phone B) ---------------- */
+  {
+    await B.page.evaluate(() => {
+      localStorage.setItem('fb.saved', String(Date.now() - 10 * 24 * 3600e3));
+      localStorage.removeItem('fb.backupLater');
+    });
+    await B.page.reload();
+    await B.page.locator('#budget:not([hidden])').waitFor();
+    await B.page.locator('#backup-note:not([hidden])').waitFor();
+    assert.match(await B.page.textContent('#backup-text'), /Last backup file: 10 days ago/);
+    await noOverflow(B, 'backup reminder');
+    await shot(B, '12-web-backup-reminder');
+    const [dl] = await Promise.all([B.page.waitForEvent('download'), B.page.click('#backup-go')]); // B remembers the password
+    assert.match(dl.suggestedFilename(), /^ammon-budget-\d{4}-\d\d-\d\d\.txt$/);
+    const saved = path.join(TMP, `B-backup-${Date.now()}.txt`);
+    await dl.saveAs(saved);
+    const text = fs.readFileSync(saved, 'utf8');
+    assert.ok(await B.page.evaluate(async ([t]) => { const m = await import('./share.js'); return !!(await m.openFile('purple river toast', m.parseFile(t))); }, [text]));
+    await B.page.locator('#backup-note').waitFor({ state: 'hidden' });
+    await B.page.click('#btn-menu');
+    assert.equal(await B.page.textContent('#m-backup'), 'Save a backup file now');
+    const [dl2] = await Promise.all([B.page.waitForEvent('download'), B.page.click('#m-backup')]);
+    assert.match(dl2.suggestedFilename(), /^ammon-budget-/);
+  }
+  ok('web version: the main screen asks for a backup file (none yet, or an old one with changes since), "Later" puts it off, and one tap saves a locked file that opens again');
+
   /* ---------------- puzzles from the menu ---------------- */
   // Easy mode chosen during setup shows in the menu; switching it off there brings hard puzzles back.
   await A.page.click('#btn-menu');
@@ -733,6 +769,7 @@ try {
     assert.ok(new URL(tab.url()).searchParams.has('demo'));
     assert.equal(await tab.isVisible('#demo-bar'), true);
     assert.equal(await tab.isVisible('#lock'), false); // the real budget's PIN lock is not involved
+    assert.equal(await tab.isVisible('#backup-note'), false); // no backup reminder for made-up numbers
     const D = { page: tab, name: 'demo' };
     const item = (name) => tab.locator('.item', { has: tab.locator('.name-text', { hasText: new RegExp(`^${name}$`) }) });
     assert.equal(await item('Rent or mortgage').locator('input.amt').nth(0).inputValue(), '1450');

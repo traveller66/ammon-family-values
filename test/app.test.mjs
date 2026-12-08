@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { newFamilyKey, deriveVault, recordId, randomRecordId } from '../docs/vault.js';
-import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth, subLabel, subPayload, SERVICES, SERVICE_KEY, isEntertainment, demoRecords } from '../docs/model.js';
+import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth, subLabel, subPayload, SERVICES, SERVICE_KEY, isEntertainment, demoRecords, backupReminder } from '../docs/model.js';
 import { LocalBook } from '../docs/local.js';
 import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests, useMemoryOnly } from '../docs/store.js';
 import { isNative, writeDocument, shareTextFile, versionLabel } from '../docs/native.js';
@@ -785,6 +785,29 @@ await step('demo mode keeps everything in memory: the phone\'s storage is never 
     if (had) Object.defineProperty(globalThis, 'localStorage', had);
     else delete globalThis.localStorage;
   }
+});
+await step('web backup reminder: right away until a backup file is saved, then when it is over a week old with changes since', () => {
+  const now = Date.UTC(2026, 11, 7);
+  const day = 24 * 3600e3;
+  assert.equal(backupReminder({ hasNumbers: false, lastChange: now, now }), null); // nothing typed yet
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now, now }), 'never');
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now, later: now + day, now }), null); // "Later"
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now, later: now - 1, now }), 'never'); // ...for a while only
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now - 1, saved: now - 2 * day, now }), null); // a recent one
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now - 1, saved: now - 8 * day, now }), 'stale');
+  assert.equal(backupReminder({ hasNumbers: true, lastChange: now - 9 * day, saved: now - 8 * day, now }), null); // no change since
+  const id = 'a'.repeat(32);
+  const b = new Budget();
+  assert.equal(b.lastChange(), 0);
+  assert.equal(b.hasNumbers(), false);
+  b.apply(id, catPayload('Rent', 'e', 0, false, 500));
+  assert.equal(b.hasNumbers(), false); // items alone are not worth a reminder
+  assert.equal(b.lastChange(), 500);
+  b.apply('', valPayload(id, '2026-12', 'p', 145000, 900));
+  assert.equal(b.hasNumbers(), true);
+  assert.equal(b.lastChange(), 900);
+  b.apply('', subPayload(id, 'netflix', 'Netflix', '2026-12', 1799, 1200));
+  assert.equal(b.lastChange(), 1200);
 });
 await step('the version line: the APK number in the Android app, "Web version" in the web app', () => {
   assert.equal(APP_VERSION, ''); // the repo's copy stays empty: only the Android build fills it in
