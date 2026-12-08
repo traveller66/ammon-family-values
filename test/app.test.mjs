@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { newFamilyKey, deriveVault, recordId, randomRecordId } from '../docs/vault.js';
-import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, parseMoney } from '../docs/model.js';
+import { Budget, valLabel, valPayload, catPayload, helpFor, HELP, DEFAULT_CATEGORIES, exportData, cleanImport, planMerge, planRecords, keepRecords, parseMoney, shiftMonth } from '../docs/model.js';
 import { LocalBook } from '../docs/local.js';
 import { createMemoryStore, store as appStore, initStore, flushStore, onStoreProblem, resetStoreForTests } from '../docs/store.js';
 import { isNative, writeDocument, shareTextFile, versionLabel } from '../docs/native.js';
@@ -56,10 +56,14 @@ async function phone(st = createMemoryStore(), key = newFamilyKey()) {
   p.bringIn = async (data, lastShared = 0) => {
     const plan = planMerge(budget, cleanImport(data), lastShared);
     const entries = [];
-    for (const c of plan.cats) { budget.apply(c.id, c.payload); entries.push([c.id, c.payload]); }
-    for (const v of plan.vals) { const rid = await recordId(vault, valLabel(v.c, v.m, v.f)); budget.apply(rid, v.payload); entries.push([rid, v.payload]); }
+    for (const r of planRecords(plan)) { const rid = r.id ?? (await recordId(vault, r.label)); budget.apply(rid, r.payload); entries.push([rid, r.payload]); }
     await book.putMany(entries);
     return plan;
+  };
+  p.keep = async (cat, field, on, m = MONTH, u) => {
+    const entries = [];
+    for (const r of keepRecords(budget, cat, m, field, on, u)) { const rid = await recordId(vault, r.label); budget.apply(rid, r.payload); entries.push([rid, r.payload]); }
+    await book.putMany(entries);
   };
   return p;
 }
@@ -134,7 +138,7 @@ await step('a budget file is locked: unreadable without the password, opens with
   const data = await openFile('  Purple River  Toast ', file); // capitals and stray spaces are forgiven
   assert.equal(data.cats[0].n, 'Groceries');
   const names = Object.keys(data).sort().join();
-  assert.equal(names, 'at,cats,v,vals'); // labels and numbers only: nothing about the person or the phone
+  assert.equal(names, 'at,cats,keeps,v,vals'); // labels, numbers and Keep switches only: nothing about the person or the phone
 });
 await step('a file that was altered, cut short, or is something else is refused', async () => {
   const text = await sealFile('purple river toast', { v: 1, at: 1, cats: [], vals: [] }, FAST);
@@ -550,6 +554,97 @@ await step('backup and shared files go to Documents and the share sheet, as lock
   assert.equal(await shareTextFile('f.txt', text, { title: 't', message: 'm' }, disk.fs, { share: async (o) => shared.push(o) }), true);
   assert.deepEqual(shared[0].files, ['file:///CACHE/share/f.txt']);
   assert.equal(await shareTextFile('f.txt', text, { title: 't', message: 'm' }, disk.fs, { share: async () => { throw new Error('Share canceled'); } }), false);
+});
+
+await step('"Repeat monthly" carries a box forward until it is switched off; each box has its own', async () => {
+  const a = await phone();
+  const rent = await a.addCat('Rent', 'e');
+  const food = await a.addCat('Groceries', 'e');
+  const b = a.budget;
+  await a.set(rent, 'p', 120000, undefined, '2026-01');
+  await a.set(rent, 'a', 120000, undefined, '2026-01');
+  await a.set(food, 'p', 60000, undefined, '2026-01');
+  await a.keep(rent, 'p', true, '2026-01');
+  // Planned carries; Spent (its own switch, still off) and other items do not
+  for (const m of ['2026-02', '2026-03', '2026-06', '2027-01']) assert.equal(b.get(rent, m, 'p'), 120000, m);
+  assert.equal(b.get(rent, '2026-02', 'a'), null);
+  assert.equal(b.get(food, '2026-02', 'p'), null);
+  assert.equal(b.get(rent, '2025-12', 'p'), null); // never backwards
+  assert.equal(b.source(rent, '2026-03', 'p'), '2026-01');
+  assert.equal(b.kept(rent, '2026-03', 'p'), true);
+  assert.equal(b.totals('2026-04').expenseP, 120000); // the totals count carried numbers
+  // a new number in a later month carries from there; earlier months keep the old one
+  await a.set(rent, 'p', 125000, undefined, '2026-04');
+  assert.equal(b.get(rent, '2026-03', 'p'), 120000);
+  assert.equal(b.get(rent, '2026-05', 'p'), 125000);
+  // switched off in June: June keeps what it showed, July on gets nothing
+  await a.keep(rent, 'p', false, '2026-06');
+  assert.equal(b.get(rent, '2026-06', 'p'), 125000);
+  assert.equal(b.has(rent, '2026-06', 'p'), true);
+  assert.equal(b.kept(rent, '2026-06', 'p'), false);
+  assert.equal(b.get(rent, '2026-07', 'p'), null);
+  assert.equal(b.get(rent, '2026-05', 'p'), 125000); // months before it are unchanged
+  // switched on in a month with no number: nothing is pulled in from before it
+  await a.keep(rent, 'p', true, '2026-09');
+  assert.equal(b.get(rent, '2026-09', 'p'), null);
+  assert.equal(b.get(rent, '2026-10', 'p'), null);
+  await a.set(rent, 'p', 130000, undefined, '2026-09');
+  assert.equal(b.get(rent, '2026-12', 'p'), 130000);
+  // clearing a box while Keep is on carries the empty box
+  await a.set(rent, 'p', null, undefined, '2026-11');
+  assert.equal(b.get(rent, '2026-12', 'p'), null);
+  // Spent has its own switch
+  await a.keep(rent, 'a', true, '2026-01');
+  assert.equal(b.get(rent, '2026-02', 'a'), 120000);
+  // "Use last month's" is last month's shown number (carried or its own)
+  assert.equal(b.get(rent, shiftMonth('2026-08', -1), 'p'), null);
+  assert.equal(b.get(rent, shiftMonth('2026-06', -1), 'p'), 125000);
+  // all of it comes back after the app is closed and opened again
+  const again = await phone(a.st, a.key);
+  for (const [m, f, v] of [['2026-03', 'p', 120000], ['2026-05', 'p', 125000], ['2026-07', 'p', null], ['2026-12', 'p', null], ['2026-10', 'p', 130000], ['2026-02', 'a', 120000]]) {
+    assert.equal(again.budget.get(rent, m, f), v, `${m} ${f}`);
+  }
+});
+await step('Repeat monthly switches travel in budget files, newest wins, and files from before Repeat still open', async () => {
+  const a = await phone();
+  const rent = await a.addCat('Rent', 'e');
+  await a.set(rent, 'p', 120000, undefined, '2026-01');
+  const b = await phone();
+  await b.bringIn(exportData(a.budget));
+  await a.keep(rent, 'p', true, '2026-01');
+  // the other phone sees the switch in the preview and then carries the same numbers
+  const plan = await b.bringIn(exportData(a.budget));
+  assert.equal(plan.keeps.length, 1);
+  assert.equal(plan.keeps[0].on, true);
+  assert.equal(plan.total, 1);
+  assert.equal(b.budget.get(rent, '2026-05', 'p'), 120000);
+  // switched off in March on phone A: March is kept as a number, so both phones agree month by month
+  await a.keep(rent, 'p', false, '2026-03');
+  const off = await b.bringIn(exportData(a.budget));
+  assert.equal(off.keeps.length, 1);
+  assert.equal(off.vals.length, 0); // March already showed 1200 on B: stored quietly, not listed as a change
+  assert.equal(off.quiet.length, 1);
+  for (const m of ['2026-02', '2026-03', '2026-04', '2026-09']) assert.equal(b.budget.get(rent, m, 'p'), a.budget.get(rent, m, 'p'), m);
+  // a carried number that the file clears is listed, and cleared
+  await a.set(rent, 'p', null, undefined, '2026-02');
+  const cleared = await b.bringIn(exportData(a.budget));
+  assert.equal(cleared.vals.length, 1);
+  assert.equal(cleared.vals[0].from, 120000);
+  assert.equal(b.budget.get(rent, '2026-02', 'p'), null);
+  // the same file again: nothing to do
+  assert.equal((await b.bringIn(exportData(a.budget))).total, 0);
+  // an older switch in the file loses to a newer one here
+  await b.keep(rent, 'p', true, '2026-03', Date.now() + 5000);
+  assert.equal((await b.bringIn(exportData(a.budget))).keeps.length, 0);
+  assert.equal(b.budget.kept(rent, '2026-03', 'p'), true);
+  // a file from before Keep existed has no "keeps" and still opens
+  const old = exportData(a.budget);
+  delete old.keeps;
+  assert.deepEqual(cleanImport(old).keeps, []);
+  // broken switches in a file are dropped
+  const bad = { ...exportData(a.budget), keeps: [{ c: rent, m: '2026-13', f: 'p', on: 1 }, { c: rent, m: '2026-01', f: 'x', on: 1 }, { c: rent, m: '2026-01', f: 'p', on: 2 }, null] };
+  assert.deepEqual(cleanImport(bad).keeps, []);
+  assert.throws(() => cleanImport({ ...exportData(a.budget), keeps: 'yes' }));
 });
 
 await step('the version line: the APK number in the Android app, "Web version" in the web app', () => {

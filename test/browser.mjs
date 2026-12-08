@@ -449,6 +449,65 @@ try {
   assert.equal(await A.page.locator('#dlg-preview[open]').count(), 0);
   ok('bringing in an update shows a preview first (with the both-changed warning), Cancel changes nothing, Update applies it, and it sticks');
 
+  /* ---------------- "Repeat monthly" and "Use last month's" (phone B) ---------------- */
+  {
+    const item = (name) => B.page.locator('.item', { has: B.page.locator('.name-text', { hasText: new RegExp(`^${name}$`) }) });
+    const rent = item('Rent or mortgage');
+    const box = (it, n) => it.locator('input.amt').nth(n);
+    const settle = () => B.page.waitForTimeout(400);
+    await box(rent, 0).fill('1200');
+    await box(rent, 0).blur();
+    await rent.locator('.keep input').nth(0).check();
+    await settle();
+    assert.equal(await rent.locator('.use-last').nth(0).isVisible(), false); // only shown while Repeat is off
+    assert.equal(await rent.locator('.keep input').nth(1).isChecked(), false); // Spent has its own switch, still off
+    assert.equal(await rent.locator('.use-last').nth(1).isVisible(), false); // and last month had nothing to use
+    await noOverflow(B, 'keep controls');
+    await shot(B, '06-keep-on');
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '1200');
+    assert.equal(await rent.locator('.keep input').nth(0).isChecked(), true);
+    assert.match(await rent.locator('.carried').nth(0).textContent(), /^From [A-Z][a-z]+\.? 20\d\d$/);
+    assert.equal(await box(rent, 1).inputValue(), ''); // Spent was not kept
+    await shot(B, '07-keep-next-month');
+    // a new number two months on carries from there
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '1200');
+    await box(rent, 0).fill('1250');
+    await box(rent, 0).blur();
+    await settle();
+    // switched off the month after: that month keeps 1250, the months after it are empty
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '1250');
+    await rent.locator('.keep input').nth(0).uncheck();
+    await settle();
+    assert.equal(await box(rent, 0).inputValue(), '1250');
+    assert.equal(await rent.locator('.carried').nth(0).isVisible(), false);
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '');
+    // "Use last month's" copies it in once
+    const use = rent.locator('.use-last').nth(0);
+    assert.equal(await use.isVisible(), true);
+    assert.match(await use.textContent(), /Use last month's.*1,250\.00/);
+    await use.click();
+    await settle();
+    assert.equal(await box(rent, 0).inputValue(), '1250');
+    assert.equal(await use.isDisabled(), true); // the same number now: nothing more to copy
+    assert.match(await use.textContent(), /Same/);
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), ''); // copied once, not kept
+    // after a restart the same numbers show
+    await B.page.reload();
+    await B.page.locator('#budget:not([hidden])').waitFor();
+    await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '1200');
+    assert.equal(await rent.locator('.keep input').nth(0).isChecked(), true);
+    for (let i = 0; i < 3; i++) await B.page.click('#next-month');
+    assert.equal(await box(rent, 0).inputValue(), '1250');
+    assert.equal(await rent.locator('.keep input').nth(0).isChecked(), false);
+  }
+  ok('"Repeat monthly" carries a box into the following months until switched off, and "Use last month\'s" copies last month\'s number once');
+
   /* ---------------- puzzles from the menu ---------------- */
   // Easy mode chosen during setup shows in the menu; switching it off there brings hard puzzles back.
   await A.page.click('#btn-menu');

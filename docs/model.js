@@ -1,6 +1,8 @@
 // DOM-free budget state. Amounts are integer cents. The only things ever stored are:
 //   category records:  {t:'cat', n:label, k:'i'|'e', o:order, x:deleted?, u:changedAt}
 //   value records:     {t:'val', c:categoryId, m:'YYYY-MM', f:'p'|'a', v:cents|null, u:changedAt}
+//   keep records:      {t:'keep', c:categoryId, m:'YYYY-MM', f:'p'|'a', on:0|1, u:changedAt}
+//                      ("Keep for next months" switched on or off for one box, from that month on)
 // i.e. numbers tied to the field they belong to - no names, locations or user info.
 // `u` is when the field was last changed (ms). It decides which copy wins when a budget file from family is brought in.
 
@@ -30,6 +32,8 @@ export function monthLabel(m, locale) {
 export const valLabel = (cat, month, field) => `v|${cat}|${month}|${field}`;
 export const valPayload = (cat, month, field, cents, u = Date.now()) => ({ t: 'val', c: cat, m: month, f: field, v: cents, u });
 export const catPayload = (name, kind, order, deleted = false, u = Date.now()) => ({ t: 'cat', n: name, k: kind, o: order, x: deleted ? 1 : 0, u });
+export const keepLabel = (cat, month, field) => `k|${cat}|${month}|${field}`;
+export const keepPayload = (cat, month, field, on, u = Date.now()) => ({ t: 'keep', c: cat, m: month, f: field, on: on ? 1 : 0, u });
 const stamp = (u) => (Number.isSafeInteger(u) && u > 0 ? u : 0);
 
 /** "12.5", "$1,200", "1200.00", "12,50" -> cents. Empty -> {ok:true, cents:null} (clears the field). */
@@ -174,6 +178,8 @@ export class Budget {
     this.cats = new Map(); // id -> {id,name,kind,order,deleted,u}
     this.vals = new Map(); // 'cat|month|field' -> cents|null
     this.valU = new Map(); // 'cat|month|field' -> when it was last changed
+    this.keeps = new Map(); // 'cat|month|field' -> {on: 0|1, u}: "Keep for next months" switched on or off in that month
+    this.keepMonths = new Map(); // 'cat|field' -> months that have a keep record, oldest first
   }
 
   /** Put one record into the budget. Returns false if it is not a valid record. */
@@ -192,12 +198,59 @@ export class Budget {
       this.valU.set(key, stamp(p.u));
       return true;
     }
+    if (p.t === 'keep') {
+      if (!HEX32.test(p.c) || !MONTH_RE.test(p.m) || (p.f !== 'p' && p.f !== 'a') || (p.on !== 0 && p.on !== 1)) return false;
+      const key = `${p.c}|${p.m}|${p.f}`;
+      if (!this.keeps.has(key)) {
+        const list = this.keepMonths.get(`${p.c}|${p.f}`) ?? [];
+        list.push(p.m);
+        list.sort();
+        this.keepMonths.set(`${p.c}|${p.f}`, list);
+      }
+      this.keeps.set(key, { on: p.on, u: stamp(p.u) });
+      return true;
+    }
     return false;
   }
 
-  get(cat, month, field) {
+  /** The number typed (or brought in) for exactly this month, or null. Keep is not looked at. */
+  own(cat, month, field) {
     const v = this.vals.get(`${cat}|${month}|${field}`);
     return v === undefined ? null : v;
+  }
+  has(cat, month, field) {
+    return this.vals.has(`${cat}|${month}|${field}`);
+  }
+
+  /** The "Keep for next months" switch that applies in this month: the latest one set in this month or before it. */
+  keepAt(cat, month, field) {
+    const months = this.keepMonths.get(`${cat}|${field}`);
+    if (!months) return null;
+    for (let i = months.length - 1; i >= 0; i--) {
+      if (months[i] <= month) return { m: months[i], on: this.keeps.get(`${cat}|${months[i]}|${field}`).on === 1 };
+    }
+    return null;
+  }
+  kept(cat, month, field) {
+    return this.keepAt(cat, month, field)?.on === true;
+  }
+
+  /**
+   * Which month the number shown for this month comes from: the month itself if it has its own number; otherwise,
+   * while Keep is on, the latest earlier month (no earlier than when Keep was switched on) that has one. Null: none.
+   */
+  source(cat, month, field) {
+    if (this.has(cat, month, field)) return month;
+    const k = this.keepAt(cat, month, field);
+    if (!k?.on) return null;
+    for (let m = shiftMonth(month, -1); m >= k.m; m = shiftMonth(m, -1)) if (this.has(cat, m, field)) return m;
+    return null;
+  }
+
+  /** The number shown for this month: its own, or the one Keep carries into it. Null when there is none. */
+  get(cat, month, field) {
+    const from = this.source(cat, month, field);
+    return from === null ? null : this.own(cat, from, field);
   }
 
   categories(kind) {
@@ -240,7 +293,12 @@ export function exportData(budget, now = Date.now()) {
     const [c, m, f] = key.split('|');
     if (budget.cats.has(c)) vals.push({ c, m, f, v, u: budget.valU.get(key) ?? 0 });
   }
-  return { v: 1, at: now, cats, vals };
+  const keeps = [];
+  for (const [key, k] of budget.keeps) {
+    const [c, m, f] = key.split('|');
+    if (budget.cats.has(c)) keeps.push({ c, m, f, on: k.on, u: k.u });
+  }
+  return { v: 1, at: now, cats, vals, keeps };
 }
 
 /** Checks the inside of a budget file and returns a clean copy. Throws if it is not a budget. */
@@ -248,7 +306,8 @@ export function cleanImport(data) {
   if (!data || typeof data !== 'object' || data.v !== 1 || !Array.isArray(data.cats) || !Array.isArray(data.vals)) {
     throw new Error('not a budget');
   }
-  if (data.cats.length > 2000 || data.vals.length > 200000) throw new Error('too big');
+  if (data.keeps !== undefined && !Array.isArray(data.keeps)) throw new Error('not a budget'); // files from before Keep have none
+  if (data.cats.length > 2000 || data.vals.length > 200000 || (data.keeps?.length ?? 0) > 200000) throw new Error('too big');
   const probe = new Budget();
   const cats = [];
   for (const c of data.cats) {
@@ -260,7 +319,12 @@ export function cleanImport(data) {
     if (!r || typeof r !== 'object') continue;
     if (probe.apply('', { t: 'val', c: r.c, m: r.m, f: r.f, v: r.v })) vals.push({ c: r.c, m: r.m, f: r.f, v: r.v, u: stamp(r.u) });
   }
-  return { v: 1, at: stamp(data.at), cats, vals };
+  const keeps = [];
+  for (const r of data.keeps ?? []) {
+    if (!r || typeof r !== 'object') continue;
+    if (probe.apply('', { t: 'keep', c: r.c, m: r.m, f: r.f, on: r.on })) keeps.push({ c: r.c, m: r.m, f: r.f, on: r.on, u: stamp(r.u) });
+  }
+  return { v: 1, at: stamp(data.at), cats, vals, keeps };
 }
 
 const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -306,7 +370,9 @@ export function planMerge(budget, data, lastShared = 0) {
     names.set(c.id, c.n);
   }
 
+  const kindOf = (c, fileId) => budget.cats.get(c)?.kind ?? data.cats.find((x) => x.id === fileId)?.k ?? 'e';
   const vals = [];
+  const quiet = []; // saved but not listed: they change no number shown today, and keep later months the same as in the file
   let kept = 0;
   for (const r of data.vals) {
     const c = idMap.get(r.c);
@@ -314,23 +380,67 @@ export function planMerge(budget, data, lastShared = 0) {
     const key = `${c}|${r.m}|${r.f}`;
     const has = budget.vals.has(key);
     const mine = has ? budget.vals.get(key) : null;
-    if (mine === r.v) continue;
+    if (has && mine === r.v) continue;
     const mineU = has ? budget.valU.get(key) ?? 0 : -1;
     if (r.u <= mineU) {
       if (mine !== null) kept++;
       continue;
     }
-    if (!has && r.v === null) continue;
-    const kind = budget.cats.get(c)?.kind ?? data.cats.find((x) => x.id === r.c)?.k ?? 'e';
+    const payload = valPayload(c, r.m, r.f, r.v, r.u);
+    const shown = budget.get(c, r.m, r.f); // this month's own number here, or the one Keep carries into it
+    if (!has && shown === r.v) {
+      quiet.push({ c, m: r.m, f: r.f, payload });
+      continue;
+    }
     vals.push({
-      c, m: r.m, f: r.f, kind,
+      c, m: r.m, f: r.f, kind: kindOf(c, r.c),
       name: names.get(c) ?? '',
-      from: mine,
+      from: shown,
       to: r.v,
       both: mine !== null && mineU > lastShared,
-      payload: valPayload(c, r.m, r.f, r.v, r.u),
+      payload,
     });
   }
   vals.sort((a, b) => (a.m < b.m ? 1 : a.m > b.m ? -1 : 0) || a.name.localeCompare(b.name) || (a.f < b.f ? 1 : -1));
-  return { cats, vals, kept, total: cats.length + vals.length };
+
+  // "Keep for next months" switches: the one changed most recently wins, like the amounts.
+  const keeps = [];
+  const quietKeeps = [];
+  for (const r of data.keeps ?? []) {
+    const c = idMap.get(r.c);
+    if (!c) continue;
+    const mine = budget.keeps.get(`${c}|${r.m}|${r.f}`);
+    if (mine && (mine.on === r.on || r.u <= mine.u)) continue;
+    const payload = keepPayload(c, r.m, r.f, r.on, r.u);
+    if (!mine && budget.kept(c, r.m, r.f) === (r.on === 1)) {
+      quietKeeps.push({ c, m: r.m, f: r.f, payload });
+      continue;
+    }
+    keeps.push({ c, m: r.m, f: r.f, kind: kindOf(c, r.c), name: names.get(c) ?? '', on: r.on === 1, payload });
+  }
+  keeps.sort((a, b) => (a.m < b.m ? 1 : a.m > b.m ? -1 : 0) || a.name.localeCompare(b.name) || (a.f < b.f ? 1 : -1));
+  return { cats, vals, keeps, quiet, quietKeeps, kept, total: cats.length + vals.length + keeps.length };
+}
+
+/** Every record that bringing in a budget file writes: items by their own id, amounts and Keep switches by label. */
+export function planRecords(plan) {
+  const out = [];
+  for (const c of plan.cats) out.push({ id: c.id, payload: c.payload });
+  for (const v of [...plan.vals, ...(plan.quiet ?? [])]) out.push({ label: valLabel(v.c, v.m, v.f), payload: v.payload });
+  for (const k of [...(plan.keeps ?? []), ...(plan.quietKeeps ?? [])]) out.push({ label: keepLabel(k.c, k.m, k.f), payload: k.payload });
+  return out;
+}
+
+/**
+ * The records that switching "Keep for next months" on or off for one box in one month writes.
+ * Switching it off leaves that month showing the number it shows now; only the months after it stop getting it.
+ */
+export function keepRecords(budget, cat, month, field, on, u = Date.now()) {
+  const out = [];
+  if (!on && !budget.has(cat, month, field)) {
+    const shown = budget.get(cat, month, field);
+    if (shown !== null) out.push({ label: valLabel(cat, month, field), payload: valPayload(cat, month, field, shown, u) });
+  }
+  out.push({ label: keepLabel(cat, month, field), payload: keepPayload(cat, month, field, on, u) });
+  return out;
 }
